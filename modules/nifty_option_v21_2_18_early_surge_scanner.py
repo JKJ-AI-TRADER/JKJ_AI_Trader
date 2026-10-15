@@ -26,6 +26,7 @@ Thresholds:
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -238,11 +239,29 @@ def _ltp_batch(
 
     data = kite.ltp(symbols)
 
+    if not isinstance(data, dict):
+        return {}
+
     result = {}
 
     for symbol, item in data.items():
-        if item.get("last_price") is not None:
-            result[symbol] = float(item["last_price"])
+        if not isinstance(item, dict):
+            continue
+
+        price = item.get("last_price")
+
+        if isinstance(price, bool) or not isinstance(price, (int, float)):
+            continue
+
+        try:
+            numeric_price = float(price)
+        except (OverflowError, TypeError, ValueError):
+            continue
+
+        if not math.isfinite(numeric_price) or numeric_price <= 0:
+            continue
+
+        result[symbol] = numeric_price
 
     return result
 
