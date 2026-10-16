@@ -33,13 +33,21 @@ from modules.nifty_option_v21_2_18_early_surge_scanner import (
 from modules.intraday_zerodha_session_manager import get_kite_session
 
 
-def _get_kite() -> Dict[str, Any]:
+def _get_kite(kite: Any = None) -> Dict[str, Any]:
     """
     Obtain the existing Zerodha session.
 
     The existing session manager is reused.
     No new authentication flow is created here.
     """
+    # Reuse the already validated morning session when supplied.
+    if kite is not None:
+        return {
+            "Status": "SESSION_READY",
+            "Kite": kite,
+            "Session": {"Source": "INJECTED_VALIDATED_SESSION"},
+        }
+
     session = get_kite_session()
 
     if not session:
@@ -69,6 +77,7 @@ def run_v21_2_18_daily_orchestrator(
     strikes_each_side: int = 10,
     window_seconds: int = 60,
     interval_seconds: int = 15,
+    kite: Any = None,
 ) -> Dict[str, Any]:
     """
     Run one controlled V21.2.18 daily-orchestration step.
@@ -122,6 +131,7 @@ def run_v21_2_18_daily_orchestrator(
         pre_market_result = evaluate_pre_market_controller(
             current_time=now,
             contracts_per_side=contracts_per_side,
+            kite=kite,
         )
 
         result["Pre-Market Result"] = pre_market_result
@@ -197,7 +207,7 @@ def run_v21_2_18_daily_orchestrator(
             return result
 
         # We are now inside the protected capture window.
-        session_result = _get_kite()
+        session_result = _get_kite(kite)
 
         if session_result["Status"] != "SESSION_READY":
             result.update({
@@ -245,7 +255,7 @@ def run_v21_2_18_daily_orchestrator(
 
     # Obtain the existing Zerodha session only when
     # early-surge market observation is actually required.
-    session_result = _get_kite()
+    session_result = _get_kite(kite)
 
     if session_result["Status"] != "SESSION_READY":
         result.update({

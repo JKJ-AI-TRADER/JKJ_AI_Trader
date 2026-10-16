@@ -31,6 +31,7 @@ from modules.nifty_option_contract_selector import (
 
 def prepare_nifty_candidates(
     contracts_per_side=2,
+    kite=None,
 ):
     """
     Prepare nearby NIFTY CE and PE contracts.
@@ -54,7 +55,14 @@ def prepare_nifty_candidates(
     # STEP 1 — EXISTING ZERODHA SESSION
     # --------------------------------------------------
 
-    session_result = get_kite_session()
+    if kite is not None:
+        session_result = {
+            "Status": "SESSION_REUSED",
+            "Kite": kite,
+            "Source": "INJECTED_VALIDATED_SESSION",
+        }
+    else:
+        session_result = get_kite_session()
 
     if not isinstance(session_result, dict):
         return {

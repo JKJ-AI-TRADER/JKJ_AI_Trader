@@ -22,13 +22,14 @@ The baseline allows later analysis of:
 from __future__ import annotations
 
 from datetime import datetime, time
+import math
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 
 
 BASELINE_TIME = "09:15"
 
-BASELINE_CAPTURE_START = time(9, 14, 30)
+BASELINE_CAPTURE_START = time(9, 15, 0)
 BASELINE_CAPTURE_END = time(9, 16, 0)
 
 
@@ -162,7 +163,7 @@ def capture_915_baseline(
     """
     Capture the current option prices as the genuine 9:15 baseline.
 
-    Capture is permitted only during the controlled 09:14:30-09:16:00
+    Capture is permitted only during the controlled 09:15:00-09:16:00
     market-open window.
     """
 
@@ -179,7 +180,7 @@ def capture_915_baseline(
             "Captured At": now.isoformat(timespec="seconds"),
             "Reason": (
                 "Genuine 09:15 baseline can only be captured "
-                "between 09:14:30 and 09:16:00."
+                "between 09:15:00 and 09:16:00."
             ),
             "Live Order": False,
             "Paper Trade": False,
@@ -234,7 +235,7 @@ def capture_915_baseline(
             "Captured At": captured_at.isoformat(timespec="seconds"),
             "Reason": (
                 "Quote retrieval completed outside the protected "
-                "09:14:30–09:16:00 IST capture window."
+                "09:15:00–09:16:00 IST capture window."
             ),
             "Live Order": False,
             "Paper Trade": False,
@@ -256,16 +257,22 @@ def capture_915_baseline(
         if not quote_item:
             continue
 
-        current_price = quote_item.get(
-            "last_price"
-        )
+        current_price = quote_item.get("last_price")
 
-        if current_price is None:
+        # Reject invalid prices instead of storing misleading baseline data.
+        if (
+            isinstance(current_price, bool)
+            or not isinstance(current_price, (int, float))
+            or not math.isfinite(current_price)
+            or current_price <= 0
+        ):
             continue
 
-        previous_close = _get_previous_close(
-            quote_item
-        )
+        previous_close = _get_previous_close(quote_item)
+        if previous_close is not None and (
+            not math.isfinite(previous_close) or previous_close <= 0
+        ):
+            previous_close = None
 
         baseline.append(
             {
@@ -289,6 +296,21 @@ def capture_915_baseline(
                 "Previous Close": previous_close,
             }
         )
+
+    # A capture with no valid option records is not a successful baseline.
+    if not baseline:
+        return {
+            "Status": "BASELINE_CAPTURE_INCOMPLETE",
+            "Baseline Time": BASELINE_TIME,
+            "Captured At": captured_at.isoformat(timespec="seconds"),
+            "Reason": "No valid option quote records were collected.",
+            "NIFTY Spot": nifty_spot,
+            "Expiry": expiry,
+            "Universe Count": len(universe),
+            "Baseline Count": 0,
+            "Live Order": False,
+            "Paper Trade": False,
+        }
 
     return {
         "Status": "BASELINE_CAPTURE_COMPLETE",

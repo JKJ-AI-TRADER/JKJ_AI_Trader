@@ -180,6 +180,21 @@ def authenticate_today():
     }
 
 
+
+def handoff_to_morning_runner(result):
+    """Start the morning runner only after successful authentication."""
+    accepted_statuses = {"SESSION_REUSED", "AUTHENTICATED_AND_SAVED"}
+    status = result.get("Status") if isinstance(result, dict) else None
+    kite = result.get("Kite") if isinstance(result, dict) else None
+
+    if status not in accepted_statuses or kite is None:
+        print("Morning runner skipped: valid authenticated Kite session required.")
+        return {"Status": "SKIPPED", "Reason": "Authentication was not successful."}
+
+    from modules.jkj_v21_2_18_morning_runner import run_morning_runner
+
+    return run_morning_runner(kite=kite)
+
 if __name__ == "__main__":
 
     result = authenticate_today()
@@ -200,4 +215,8 @@ if __name__ == "__main__":
     print()
     print("Safety: NO ORDERS / NO PAPER TRADE")
     print("=" * 70)
+
+    print("\nStarting morning runner handoff...")
+    handoff_result = handoff_to_morning_runner(result)
+    print("Morning runner handoff status:", handoff_result.get("Status", "UNKNOWN"))
 

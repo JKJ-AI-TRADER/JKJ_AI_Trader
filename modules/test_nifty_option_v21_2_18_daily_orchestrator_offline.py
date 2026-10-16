@@ -9,6 +9,8 @@ from modules import nifty_option_v21_2_18_daily_orchestrator as orchestrator
 
 IST = ZoneInfo("Asia/Kolkata")
 
+REAL_GET_KITE = orchestrator._get_kite
+
 
 class DailyOrchestratorOfflineTests(unittest.TestCase):
     def setUp(self):
@@ -75,6 +77,59 @@ class DailyOrchestratorOfflineTests(unittest.TestCase):
         self.mocks[5].assert_not_called()
         self.mocks[6].assert_not_called()
         self.assertEqual(result["Status"], "BASELINE_REQUIRED")
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+
+    def test_injected_kite_reused_for_baseline_capture(self):
+        now = datetime(2026, 10, 9, 9, 14, 45, tzinfo=IST)
+        kite = object()
+
+        with patch.object(
+            orchestrator, "_get_kite", wraps=REAL_GET_KITE
+        ) as get_kite, patch.object(
+            orchestrator, "get_kite_session"
+        ) as get_session:
+            orchestrator.run_v21_2_18_daily_orchestrator(
+                current_time=now, kite=kite
+            )
+
+        get_kite.assert_called_once_with(kite)
+        get_session.assert_not_called()
+        self.mocks[4].assert_called_once_with(
+            kite, strikes_each_side=10
+        )
+
+    def test_injected_kite_reused_for_early_surge(self):
+        now = datetime(2026, 10, 9, 10, 0, tzinfo=IST)
+        kite = object()
+        self.mocks[0].return_value = {
+            "Session State": "MARKET_SESSION"
+        }
+        self.mocks[2].return_value = {
+            "Status": "BASELINE_CAPTURE_COMPLETE"
+        }
+
+        with patch.object(
+            orchestrator, "_get_kite", wraps=REAL_GET_KITE
+        ) as get_kite, patch.object(
+            orchestrator, "get_kite_session"
+        ) as get_session:
+            result = orchestrator.run_v21_2_18_daily_orchestrator(
+                current_time=now, kite=kite
+            )
+
+        get_kite.assert_called_once_with(kite)
+        get_session.assert_not_called()
+        self.mocks[6].assert_called_once_with(
+            kite,
+            window_seconds=60,
+            interval_seconds=15,
+            strikes_each_side=10,
+        )
+        self.assertEqual(
+            result["Status"], "V21_2_18_ORCHESTRATION_COMPLETE"
+        )
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 

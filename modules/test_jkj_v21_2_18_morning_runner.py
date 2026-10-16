@@ -2,6 +2,7 @@
 
 import unittest
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,11 @@ class MorningRunnerTests(unittest.TestCase):
                     runner.get_runner_action(now, baseline),
                     expected,
                 )
+
+    def test_wait_targets_use_capture_window_start(self):
+        source = Path("modules/jkj_v21_2_18_morning_runner.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count("hour=9, minute=14, second=30, microsecond=0"), 2)
+        self.assertNotIn("hour=9, minute=15, second=0, microsecond=0", source)
 
     def test_market_closed_never_calls_orchestrator(self):
         closed_time = datetime(

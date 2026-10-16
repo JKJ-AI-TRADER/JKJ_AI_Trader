@@ -100,6 +100,10 @@ class BaselineStoreTests(unittest.TestCase):
         cases.append(("early timestamp", item))
 
         item = valid_result()
+        item["Captured At"] = "2026-10-09T09:14:59+05:30"
+        cases.append(("one second before baseline window", item))
+
+        item = valid_result()
         item["Baseline"] = []
         cases.append(("empty records", item))
 

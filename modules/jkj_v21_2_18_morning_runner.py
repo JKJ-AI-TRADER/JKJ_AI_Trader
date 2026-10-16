@@ -1,5 +1,5 @@
 """JKJ V21.2.18 morning runner — controlled capture and late-start handling."""
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -154,7 +154,7 @@ def _result(status, **details):
     }
 
 
-def run_morning_runner():
+def run_morning_runner(kite=None):
     now = datetime.now(IST)
     available, reason = validate_stored_baseline(now)
     action = get_runner_action(now, available)
@@ -189,7 +189,7 @@ def run_morning_runner():
     if action == "LATE_START_WITH_BASELINE":
         print("Today's baseline is validated; invoking orchestrator once.")
         result = run_v21_2_18_daily_orchestrator(
-            window_seconds=60, interval_seconds=15
+            window_seconds=60, interval_seconds=15, kite=kite
         )
         orchestrator_status = result.get("Status", "UNKNOWN")
         print("Orchestrator outcome:", orchestrator_status)
@@ -206,23 +206,65 @@ def run_morning_runner():
         action = "PREPARE_THEN_WAIT"
 
     if action == "PREPARE_THEN_WAIT":
-        prep_time = datetime.now(IST)
-        try:
-            prep = evaluate_pre_market_controller(current_time=prep_time)
-        except Exception as exc:
-            prep = {"Status": "ERROR", "Reason": str(exc)}
-        print("Pre-market status:", prep.get("Status"))
+        prep = {"Status": "NOT_READY", "Reason": "Readiness unconfirmed."}
+
+        for attempt in range(1, 4):
+            prep_time = datetime.now(IST)
+            cutoff = prep_time.replace(
+                hour=9, minute=10, second=0, microsecond=0
+            )
+
+            if prep_time >= cutoff:
+                prep = {
+                    "Status": "NOT_READY",
+                    "Reason": "Pre-market preparation cutoff reached.",
+                }
+                break
+
+            try:
+                prep = evaluate_pre_market_controller(
+                    current_time=prep_time, kite=kite
+                )
+            except Exception as exc:
+                prep = {"Status": "ERROR", "Reason": str(exc)}
+
+            completed_at = datetime.now(IST)
+            if completed_at >= cutoff:
+                prep = {
+                    "Status": "NOT_READY",
+                    "Reason": "Preparation completed at or after the 09:10 cutoff.",
+                }
+                break
+
+            print(
+                f"Pre-market attempt {attempt}/3:",
+                prep.get("Status"),
+            )
+
+            if prep.get("Status") == "PRE_MARKET_READY":
+                break
+
+            if attempt == 3:
+                break
+
+            retry_at = completed_at + timedelta(seconds=30)
+            if retry_at >= cutoff:
+                break
+
+            time_module.sleep(30)
+
         if prep.get("Status") != "PRE_MARKET_READY":
             reason = prep.get("Reason", "Readiness unconfirmed.")
             print("Stopping safely:", reason)
             return _result("PREMARKET_NOT_READY", Reason=reason)
+
         _wait_until(datetime.now(IST).replace(
-            hour=9, minute=15, second=0, microsecond=0
+            hour=9, minute=14, second=30, microsecond=0
         ))
 
     elif action == "WAIT_FOR_PREFERRED_START":
         _wait_until(datetime.now(IST).replace(
-            hour=9, minute=15, second=0, microsecond=0
+            hour=9, minute=14, second=30, microsecond=0
         ))
 
     invocation_time = datetime.now(IST)
@@ -235,7 +277,7 @@ def run_morning_runner():
     # Exactly one orchestrator call in the capture-stage path.
     print("Invoking daily orchestrator once...")
     result = run_v21_2_18_daily_orchestrator(
-        window_seconds=60, interval_seconds=15
+        window_seconds=60, interval_seconds=15, kite=kite
     )
     valid, why = validate_stored_baseline(datetime.now(IST))
     status = "BASELINE_CONFIRMED" if valid else "BASELINE_NOT_CONFIRMED"

@@ -46,6 +46,7 @@ from modules.nifty_option_v21_2_candidate_preparation import (
 def evaluate_pre_market_controller(
     current_time=None,
     contracts_per_side=2,
+    kite=None,
 ):
     """
     Assemble the V21.2 pre-market readiness chain.
@@ -95,7 +96,8 @@ def evaluate_pre_market_controller(
     # --------------------------------------------------
 
     candidate_result = prepare_nifty_candidates(
-        contracts_per_side=contracts_per_side
+        contracts_per_side=contracts_per_side,
+        kite=kite,
     )
 
     if candidate_result.get("Status") != "CANDIDATES_READY":

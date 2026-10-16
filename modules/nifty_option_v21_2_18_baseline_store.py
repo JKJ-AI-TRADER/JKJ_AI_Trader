@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 BASELINE_FILE = Path(".jkj_v21_2_18_915_baseline.json")
-CAPTURE_START = time(9, 14, 30)
+CAPTURE_START = time(9, 15, 0)
 CAPTURE_END = time(9, 16, 0)
 
 
@@ -127,7 +127,7 @@ def save_baseline(
             "Status": "BASELINE_NOT_SAVED",
             "Reason": (
                 "Capture must be GENUINE_915, timestamped within "
-                "09:14:30–09:16:00 IST, and contain matching non-empty records."
+                "09:15:00–09:16:00 IST, and contain matching non-empty records."
             ),
             "Live Order": False,
             "Paper Trade": False,
