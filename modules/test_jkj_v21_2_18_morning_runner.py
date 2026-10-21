@@ -127,6 +127,57 @@ class MorningRunnerTests(unittest.TestCase):
         self.assertFalse(result["Paper Trade"])
         mock_orchestrator.assert_called_once()
 
+    def test_orchestrator_exception_returns_safe_failure(self):
+        market_time = datetime(2026, 10, 9, 10, 0, tzinfo=IST)
+        with (
+            patch.object(runner, "datetime") as mock_datetime,
+            patch.object(
+                runner, "validate_stored_baseline",
+                return_value=(True, "Mock valid baseline"),
+            ),
+            patch.object(
+                runner, "get_runner_action",
+                return_value="LATE_START_WITH_BASELINE",
+            ),
+            patch.object(
+                runner, "run_v21_2_18_daily_orchestrator",
+                side_effect=RuntimeError("simulated offline failure"),
+            ) as mock_orchestrator,
+        ):
+            mock_datetime.now.return_value = market_time
+            result = runner.run_morning_runner()
+
+        self.assertEqual(result["Status"], "ORCHESTRATOR_FAILED")
+        self.assertIn("simulated offline failure", result["Reason"])
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+        mock_orchestrator.assert_called_once()
+
+    def test_capture_stage_orchestrator_exception_returns_safe_failure(self):
+        market_time = datetime(2026, 10, 9, 9, 15, tzinfo=IST)
+        with (
+            patch.object(runner, "datetime") as mock_datetime,
+            patch.object(
+                runner, "validate_stored_baseline",
+                return_value=(False, "Baseline not yet saved"),
+            ),
+            patch.object(
+                runner, "get_runner_action",
+                return_value="RUN_ONCE",
+            ),
+            patch.object(
+                runner, "run_v21_2_18_daily_orchestrator",
+                side_effect=RuntimeError("simulated capture failure"),
+            ) as mock_orchestrator,
+        ):
+            mock_datetime.now.return_value = market_time
+            result = runner.run_morning_runner()
+
+        self.assertEqual(result["Status"], "ORCHESTRATOR_FAILED")
+        self.assertIn("simulated capture failure", result["Reason"])
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+        mock_orchestrator.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

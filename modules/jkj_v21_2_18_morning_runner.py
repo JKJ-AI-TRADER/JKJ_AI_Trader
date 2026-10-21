@@ -188,9 +188,16 @@ def run_morning_runner(kite=None):
     # A validated baseline permits one existing observation workflow call.
     if action == "LATE_START_WITH_BASELINE":
         print("Today's baseline is validated; invoking orchestrator once.")
-        result = run_v21_2_18_daily_orchestrator(
-            window_seconds=60, interval_seconds=15, kite=kite
-        )
+        try:
+            result = run_v21_2_18_daily_orchestrator(
+                window_seconds=60, interval_seconds=15, kite=kite
+            )
+        except Exception as exc:
+            reason = f"Daily orchestrator failed: {type(exc).__name__}: {exc}"
+            print("Status: ORCHESTRATOR_FAILED")
+            print("Reason:", reason)
+            return _result("ORCHESTRATOR_FAILED", Reason=reason)
+
         orchestrator_status = result.get("Status", "UNKNOWN")
         print("Orchestrator outcome:", orchestrator_status)
         return _result(
@@ -276,15 +283,42 @@ def run_morning_runner(kite=None):
 
     # Exactly one orchestrator call in the capture-stage path.
     print("Invoking daily orchestrator once...")
-    result = run_v21_2_18_daily_orchestrator(
-        window_seconds=60, interval_seconds=15, kite=kite
-    )
+    try:
+        result = run_v21_2_18_daily_orchestrator(
+            window_seconds=60, interval_seconds=15, kite=kite
+        )
+    except Exception as exc:
+        reason = f"Daily orchestrator failed: {type(exc).__name__}: {exc}"
+        print("Status: ORCHESTRATOR_FAILED")
+        print("Reason:", reason)
+        return _result("ORCHESTRATOR_FAILED", Reason=reason)
+
     valid, why = validate_stored_baseline(datetime.now(IST))
     status = "BASELINE_CONFIRMED" if valid else "BASELINE_NOT_CONFIRMED"
+
     print("Orchestrator:", result.get("Status"))
     print("Baseline:", status, "|", why)
+
+    capture_result = result.get("Baseline Capture Result")
+    if isinstance(capture_result, dict):
+        print("Capture status:", capture_result.get("Status", "UNKNOWN"))
+        if capture_result.get("Reason"):
+            print("Capture reason:", capture_result["Reason"])
+    else:
+        print("Capture result: Not returned by orchestrator.")
+
+    save_result = result.get("Baseline Save Result")
+    if isinstance(save_result, dict):
+        print("Save status:", save_result.get("Status", "UNKNOWN"))
+        if save_result.get("Reason"):
+            print("Save reason:", save_result["Reason"])
+    else:
+        print("Save result: Not returned; capture may not have completed.")
+
     print("Live Order: False | Paper Trade: False")
+
     return _result(status, Reason=why, Orchestrator_Result=result)
+
 
 
 if __name__ == "__main__":
