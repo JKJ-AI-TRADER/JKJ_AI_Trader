@@ -20,7 +20,8 @@ class MorningRunnerTests(unittest.TestCase):
             ("09:09:59", "PREPARE_THEN_WAIT", False),
             ("09:10:00", "WAIT_FOR_PREFERRED_START", False),
             ("09:14:29", "WAIT_FOR_PREFERRED_START", False),
-            ("09:14:30", "RUN_ONCE", False),
+            ("09:14:30", "WAIT_FOR_PREFERRED_START", False),
+            ("09:15:00", "RUN_ONCE", False),
             ("09:16:00", "RUN_ONCE", False),
             ("09:16:01", "LATE_START_NO_BASELINE", False),
             ("09:16:01", "LATE_START_WITH_BASELINE", True),
@@ -37,8 +38,8 @@ class MorningRunnerTests(unittest.TestCase):
 
     def test_wait_targets_use_capture_window_start(self):
         source = Path("modules/jkj_v21_2_18_morning_runner.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count("hour=9, minute=14, second=30, microsecond=0"), 2)
-        self.assertNotIn("hour=9, minute=15, second=0, microsecond=0", source)
+        self.assertEqual(source.count("hour=9, minute=15, second=0, microsecond=0"), 2)
+        self.assertNotIn("hour=9, minute=14, second=30, microsecond=0", source)
 
     def test_market_closed_never_calls_orchestrator(self):
         closed_time = datetime(

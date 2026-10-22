@@ -19,7 +19,7 @@ from modules.nifty_option_v21_2_pre_market_controller import (
 IST = ZoneInfo("Asia/Kolkata")
 PRE_MARKET_START = time(9, 0)
 PREPARE_CUTOFF = time(9, 10)
-CAPTURE_START = time(9, 14, 30)
+CAPTURE_START = time(9, 15, 0)
 PREFERRED_START = time(9, 15)
 CAPTURE_END = time(9, 16)
 
@@ -266,12 +266,12 @@ def run_morning_runner(kite=None):
             return _result("PREMARKET_NOT_READY", Reason=reason)
 
         _wait_until(datetime.now(IST).replace(
-            hour=9, minute=14, second=30, microsecond=0
+            hour=9, minute=15, second=0, microsecond=0
         ))
 
     elif action == "WAIT_FOR_PREFERRED_START":
         _wait_until(datetime.now(IST).replace(
-            hour=9, minute=14, second=30, microsecond=0
+            hour=9, minute=15, second=0, microsecond=0
         ))
 
     invocation_time = datetime.now(IST)
