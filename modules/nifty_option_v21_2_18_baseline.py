@@ -186,7 +186,15 @@ def capture_915_baseline(
             "Paper Trade": False,
         }
 
-    instruments = kite.instruments("NFO")
+    try:
+        instruments = kite.instruments("NFO")
+    except Exception as exc:
+        return {
+            "Status": "BASELINE_INSTRUMENTS_UNAVAILABLE",
+            "Reason": f"Failed to retrieve NFO instruments: {type(exc).__name__}",
+            "Live Order": False,
+            "Paper Trade": False,
+        }
 
     nifty_spot = _get_nifty_spot(kite)
 
@@ -218,7 +226,15 @@ def capture_915_baseline(
         if item.get("tradingsymbol")
     ]
 
-    quote_data = kite.quote(symbols)
+    try:
+        quote_data = kite.quote(symbols)
+    except Exception as exc:
+        return {
+            "Status": "BASELINE_OPTION_QUOTES_UNAVAILABLE",
+            "Reason": f"Failed to retrieve option quotes: {type(exc).__name__}",
+            "Live Order": False,
+            "Paper Trade": False,
+        }
 
     captured_at = datetime.now(ZoneInfo("Asia/Kolkata"))
 

@@ -134,7 +134,48 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         self.assertEqual(result["Captured At"], finish.isoformat(timespec="seconds"))
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
+    def test_instruments_timeout_fails_safely(self):
+        kite = self.make_kite()
+        kite.instruments.side_effect = TimeoutError("simulated timeout")
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
 
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite)
+
+        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_nifty_spot_timeout_fails_safely(self):
+        kite = self.make_kite()
+        kite.ltp.side_effect = TimeoutError("simulated timeout")
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite)
+        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_option_quote_timeout_fails_safely(self):
+        kite = self.make_kite()
+        kite.quote.side_effect = TimeoutError("simulated timeout")
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite)
+        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
