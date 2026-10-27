@@ -33,8 +33,8 @@ BASELINE_CAPTURE_START = time(9, 15, 0)
 BASELINE_CAPTURE_END = time(9, 16, 0)
 
 
-def _get_nifty_spot(kite) -> Optional[float]:
-    """Get current NIFTY spot price."""
+def _get_nifty_spot(kite, diagnostic=None) -> Optional[float]:
+    """Get current NIFTY spot price and optionally record lookup failures."""
 
     try:
         data = kite.ltp("NSE:NIFTY 50")
@@ -43,8 +43,16 @@ def _get_nifty_spot(kite) -> Optional[float]:
         if item.get("last_price") is not None:
             return float(item["last_price"])
 
-    except Exception:
-        pass
+        if isinstance(diagnostic, dict):
+            diagnostic["Reason"] = (
+                "NIFTY spot response did not contain a last_price."
+            )
+
+    except Exception as exc:
+        if isinstance(diagnostic, dict):
+            diagnostic["Reason"] = (
+                f"{type(exc).__name__}: {exc}"
+            )
 
     return None
 
@@ -159,6 +167,7 @@ def _get_previous_close(
 def capture_915_baseline(
     kite,
     strikes_each_side: int = 10,
+    instruments=None,
 ) -> Dict[str, Any]:
     """
     Capture the current option prices as the genuine 9:15 baseline.
@@ -186,21 +195,73 @@ def capture_915_baseline(
             "Paper Trade": False,
         }
 
-    try:
-        instruments = kite.instruments("NFO")
-    except Exception as exc:
+
+    if instruments is None:
+        try:
+            instruments = kite.instruments("NFO")
+        except Exception as exc:
+            return {
+                "Status": "BASELINE_INSTRUMENTS_UNAVAILABLE",
+                "Reason": (
+                    "Failed to retrieve NFO instruments: "
+                    f"{type(exc).__name__}"
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+    if not isinstance(instruments, list) or not instruments:
         return {
             "Status": "BASELINE_INSTRUMENTS_UNAVAILABLE",
-            "Reason": f"Failed to retrieve NFO instruments: {type(exc).__name__}",
+            "Reason": "NFO instrument metadata is missing or invalid.",
             "Live Order": False,
             "Paper Trade": False,
         }
 
-    nifty_spot = _get_nifty_spot(kite)
+    spot_diagnostic = {}
+    nifty_spot = _get_nifty_spot(kite, diagnostic=spot_diagnostic)
+
+    # Allow one bounded retry after a failed spot lookup, but only when
+    # enough time remains for the request before the protected window ends.
+    if nifty_spot is None:
+        retry_at = datetime.now(ZoneInfo("Asia/Kolkata"))
+        # Calculate from the real timestamp's clock fields. This also
+        # works with the datetime.now() mocks used by offline tests.
+        deadline_seconds = (
+            BASELINE_CAPTURE_END.hour * 3600
+            + BASELINE_CAPTURE_END.minute * 60
+            + BASELINE_CAPTURE_END.second
+        )
+        current_seconds = (
+            retry_at.hour * 3600
+            + retry_at.minute * 60
+            + retry_at.second
+            + retry_at.microsecond / 1_000_000
+        )
+        seconds_remaining = deadline_seconds - current_seconds
+
+        # Reserve time for the retry and a subsequent option-quote request.
+        if seconds_remaining >= 16:
+            retry_diagnostic = {}
+            nifty_spot = _get_nifty_spot(
+                kite,
+                diagnostic=retry_diagnostic,
+            )
+            if nifty_spot is None:
+                spot_diagnostic.update(retry_diagnostic)
+        else:
+            spot_diagnostic["Reason"] = (
+                f"{spot_diagnostic.get('Reason', 'NIFTY spot lookup failed')} "
+                "Retry skipped because fewer than 16 seconds remain in "
+                "the protected capture window."
+            )
 
     if nifty_spot is None:
         return {
             "Status": "NIFTY_SPOT_UNAVAILABLE",
+            "Reason": spot_diagnostic.get(
+                "Reason", "NIFTY spot lookup returned no usable price."
+            ),
             "Live Order": False,
             "Paper Trade": False,
         }
@@ -210,6 +271,7 @@ def capture_915_baseline(
         nifty_spot,
         strikes_each_side,
     )
+
 
     if not universe:
         return {

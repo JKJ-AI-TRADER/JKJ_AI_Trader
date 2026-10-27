@@ -93,11 +93,9 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         ) as mocked_datetime:
             mocked_datetime.now.side_effect = [start, start, finish]
             result = capture_915_baseline(kite, strikes_each_side=0)
-
-        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_INCOMPLETE")
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
-
     def test_invalid_option_price_is_not_reported_as_complete(self):
         kite = self.make_kite()
         kite.quote.return_value = {
@@ -114,11 +112,9 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         ) as mocked_datetime:
             mocked_datetime.now.side_effect = [start, start, finish]
             result = capture_915_baseline(kite, strikes_each_side=0)
-
-        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_INCOMPLETE")
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
-
     def test_capture_finishing_inside_window_is_accepted(self):
         kite = self.make_kite()
         start = datetime(2026, 10, 9, 9, 15, 0, tzinfo=IST)
@@ -144,11 +140,11 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         ) as mocked_datetime:
             mocked_datetime.now.return_value = start
             result = capture_915_baseline(kite)
-
-        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["Status"], "BASELINE_INSTRUMENTS_UNAVAILABLE")
+        self.assertIn("Reason", result)
+        self.assertIn("TimeoutError", result["Reason"])
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
-
     def test_nifty_spot_timeout_fails_safely(self):
         kite = self.make_kite()
         kite.ltp.side_effect = TimeoutError("simulated timeout")
@@ -159,7 +155,49 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         ) as mocked_datetime:
             mocked_datetime.now.return_value = start
             result = capture_915_baseline(kite)
-        self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+
+        self.assertEqual(result["Status"], "NIFTY_SPOT_UNAVAILABLE")
+        self.assertIn("Reason", result)
+        self.assertIn("TimeoutError", result["Reason"])
+        self.assertEqual(kite.ltp.call_count, 2)
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_nifty_spot_retry_recovers_after_transient_failure(self):
+        kite = self.make_kite()
+        kite.ltp.side_effect = [
+            TimeoutError("simulated transient timeout"),
+            {"NSE:NIFTY 50": {"last_price": 23000.0}},
+        ]
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+        finish = datetime(2026, 10, 23, 9, 15, 20, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.side_effect = [start, start, start, finish]
+            result = capture_915_baseline(kite, strikes_each_side=0)
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(kite.ltp.call_count, 2)
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_nifty_spot_retry_skipped_when_window_is_nearly_over(self):
+        kite = self.make_kite()
+        kite.ltp.side_effect = TimeoutError("simulated timeout")
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+        near_deadline = datetime(2026, 10, 23, 9, 15, 50, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.side_effect = [start, near_deadline]
+            result = capture_915_baseline(kite)
+
+        self.assertEqual(result["Status"], "NIFTY_SPOT_UNAVAILABLE")
+        self.assertIn("Retry skipped", result["Reason"])
+        self.assertEqual(kite.ltp.call_count, 1)
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 
@@ -174,6 +212,29 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
             mocked_datetime.now.return_value = start
             result = capture_915_baseline(kite)
         self.assertNotEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_supplied_instruments_skip_duplicate_download(self):
+        kite = self.make_kite()
+        instruments = [fake_instrument()]
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+        finish = datetime(2026, 10, 23, 9, 15, 20, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.side_effect = [start, start, finish]
+            result = capture_915_baseline(
+                kite,
+                strikes_each_side=0,
+                instruments=instruments,
+            )
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        kite.instruments.assert_not_called()
+        kite.ltp.assert_called_once_with("NSE:NIFTY 50")
+        kite.quote.assert_called_once()
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 
