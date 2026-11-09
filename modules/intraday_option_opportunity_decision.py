@@ -1,10 +1,10 @@
 """
 JKJ AI Trader
-Intraday Option Opportunity Decision V7
+Intraday Option Opportunity Decision V8
 
 Purpose:
 Combine momentum and candidate-enrichment information into a
-pre-entry opportunity decision.
+strictly validated pre-entry opportunity decision.
 
 This module does NOT:
 - place orders
@@ -14,7 +14,71 @@ This module does NOT:
 - replace the Entry Gate
 """
 
-def decide_option_opportunity(
+import math
+
+
+SUPPORTED_UNDERLYINGS = {
+    "NIFTY",
+    "BANKNIFTY",
+    "SENSEX",
+}
+
+MOMENTUM_STATUSES = {
+    "STRONG MOMENTUM",
+    "DEVELOPING",
+    "NO TRADE",
+}
+
+ALIGNMENT_STATUSES = {
+    "SUPPORTIVE",
+    "AGAINST",
+    "MIXED",
+}
+
+LIQUIDITY_STATUSES = {
+    "EXCELLENT",
+    "GOOD",
+    "ACCEPTABLE",
+    "POOR",
+    "PENDING",
+}
+
+ECONOMIC_STATUSES = {
+    "VIABLE",
+    "NOT VIABLE",
+    "PENDING",
+}
+
+UNDERLYING_MOMENTUM_STATUSES = {
+    "HEALTHY",
+    "OVEREXTENDED",
+    "WEAK",
+    "MIXED",
+}
+
+
+def _invalid(reason):
+    return {
+        "Status": "INVALID",
+        "Decision": "NO TRADE",
+        "Reasons": [reason],
+    }
+
+
+def _is_finite_number(value):
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+    ):
+        return False
+
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _decide_option_opportunity(
     momentum_result,
     enrichment_result,
 ):
@@ -31,94 +95,215 @@ def decide_option_opportunity(
     """
 
     # ---------------------------------------------------------
-    # VALIDATION
+    # INPUT STRUCTURE
     # ---------------------------------------------------------
 
     if not isinstance(momentum_result, dict):
-        return {
-            "Status": "INVALID",
-            "Decision": "NO TRADE",
-            "Reasons": [
-                "Momentum result must be a dictionary."
-            ],
-        }
+        return _invalid(
+            "Momentum result must be a dictionary."
+        )
 
     if not isinstance(enrichment_result, dict):
-        return {
-            "Status": "INVALID",
-            "Decision": "NO TRADE",
-            "Reasons": [
-                "Enrichment result must be a dictionary."
-            ],
-        }
-
-    if momentum_result.get("Status") != "READY":
-        return {
-            "Status": "READY",
-            "Decision": "NO TRADE",
-            "Confidence": 100,
-            "Reasons": [
-                "Momentum analysis is not ready."
-            ],
-        }
-
-    if enrichment_result.get("Status") != "READY":
-        return {
-            "Status": "READY",
-            "Decision": "NO TRADE",
-            "Confidence": 100,
-            "Reasons": [
-                "Candidate enrichment is not ready."
-            ],
-        }
+        return _invalid(
+            "Enrichment result must be a dictionary."
+        )
 
     # ---------------------------------------------------------
-    # READ MOMENTUM
+    # ENRICHMENT STATUS
     # ---------------------------------------------------------
 
-    momentum_score = momentum_result.get(
+    if "Status" not in enrichment_result:
+        return _invalid(
+            "Enrichment Status is missing."
+        )
+
+    enrichment_status = enrichment_result["Status"]
+
+    if not isinstance(enrichment_status, str):
+        return _invalid(
+            "Enrichment Status must be a string."
+        )
+
+    if enrichment_status == "INVALID":
+        return _invalid(
+            "Candidate enrichment returned INVALID status."
+        )
+
+    if enrichment_status != "READY":
+        return _invalid(
+            "Enrichment Status is unsupported."
+        )
+
+    # ---------------------------------------------------------
+    # MULTI-INDEX IDENTITY
+    # ---------------------------------------------------------
+
+    momentum_underlying = momentum_result.get("Underlying")
+    enrichment_underlying = enrichment_result.get("Underlying")
+
+    if (
+        not isinstance(momentum_underlying, str)
+        or not momentum_underlying.strip()
+    ):
+        return _invalid(
+            "Momentum underlying identity is missing or invalid."
+        )
+
+    if (
+        not isinstance(enrichment_underlying, str)
+        or not enrichment_underlying.strip()
+    ):
+        return _invalid(
+            "Enrichment underlying identity is missing or invalid."
+        )
+
+    momentum_underlying = momentum_underlying.strip().upper()
+    enrichment_underlying = enrichment_underlying.strip().upper()
+
+    if momentum_underlying not in SUPPORTED_UNDERLYINGS:
+        return _invalid(
+            "Unsupported momentum underlying identity."
+        )
+
+    if enrichment_underlying not in SUPPORTED_UNDERLYINGS:
+        return _invalid(
+            "Unsupported enrichment underlying identity."
+        )
+
+    if momentum_underlying != enrichment_underlying:
+        return _invalid(
+            "Momentum and enrichment underlying identities do not match."
+        )
+
+    # ---------------------------------------------------------
+    # REQUIRED MOMENTUM FIELDS
+    # ---------------------------------------------------------
+
+    required_momentum_fields = (
         "Momentum Score",
-        0
-    )
-
-    momentum_status = momentum_result.get(
         "Momentum Status",
-        "NO TRADE"
-    )
-
-    trade_candidate = momentum_result.get(
         "Trade Candidate",
-        False
-    )
-
-    exhaustion_score = momentum_result.get(
         "Exhaustion Score",
-        0
     )
 
+    for field in required_momentum_fields:
+        if field not in momentum_result:
+            return _invalid(
+                f"Required momentum field is missing: {field}."
+            )
+
+    momentum_score = momentum_result["Momentum Score"]
+    momentum_status = momentum_result["Momentum Status"]
+    trade_candidate = momentum_result["Trade Candidate"]
+    exhaustion_score = momentum_result["Exhaustion Score"]
+
+    if not _is_finite_number(momentum_score):
+        return _invalid(
+            "Momentum Score must be a finite numeric value."
+        )
+
+    if not 0 <= momentum_score <= 100:
+        return _invalid(
+            "Momentum Score must be between 0 and 100."
+        )
+
+    if not _is_finite_number(exhaustion_score):
+        return _invalid(
+            "Exhaustion Score must be a finite numeric value."
+        )
+
+    if not -15 <= exhaustion_score <= 0:
+        return _invalid(
+            "Exhaustion Score must be between -15 and 0."
+        )
+
+    if not isinstance(trade_candidate, bool):
+        return _invalid(
+            "Trade Candidate must be a Boolean."
+        )
+
+    if (
+        not isinstance(momentum_status, str)
+        or momentum_status not in MOMENTUM_STATUSES
+    ):
+        return _invalid(
+            "Momentum Status is missing or unsupported."
+        )
+
     # ---------------------------------------------------------
-    # READ ENRICHMENT
+    # MOMENTUM CONSISTENCY
     # ---------------------------------------------------------
 
-    alignment = enrichment_result.get(
+    if trade_candidate and (
+        momentum_status != "STRONG MOMENTUM"
+        or momentum_score < 80
+    ):
+        return _invalid(
+            "Trade Candidate contradicts momentum status or score."
+        )
+
+    if momentum_status == "STRONG MOMENTUM" and (
+        not trade_candidate
+        or momentum_score < 80
+    ):
+        return _invalid(
+            "Strong momentum status contradicts candidate qualification."
+        )
+
+    if momentum_status == "DEVELOPING" and (
+        trade_candidate
+        or not 65 <= momentum_score < 80
+    ):
+        return _invalid(
+            "Developing momentum status contradicts score or candidate flag."
+        )
+
+    if momentum_status == "NO TRADE" and trade_candidate:
+        return _invalid(
+            "NO TRADE momentum status cannot have a true candidate flag."
+        )
+
+    # ---------------------------------------------------------
+    # REQUIRED ENRICHMENT FIELDS
+    # ---------------------------------------------------------
+
+    required_enrichment_fields = (
         "Option Alignment",
-        "MIXED"
-    )
-
-    liquidity_status = enrichment_result.get(
         "Liquidity Status",
-        "PENDING"
-    )
-
-    economic_status = enrichment_result.get(
         "Economic Status",
-        "PENDING"
+        "Underlying Momentum",
     )
 
-    underlying_momentum = enrichment_result.get(
-        "Underlying Momentum",
-        "MIXED"
-    )
+    for field in required_enrichment_fields:
+        if field not in enrichment_result:
+            return _invalid(
+                f"Required enrichment field is missing: {field}."
+            )
+
+    alignment = enrichment_result["Option Alignment"]
+    liquidity_status = enrichment_result["Liquidity Status"]
+    economic_status = enrichment_result["Economic Status"]
+    underlying_momentum = enrichment_result["Underlying Momentum"]
+
+    if not isinstance(alignment, str) or alignment not in ALIGNMENT_STATUSES:
+        return _invalid(
+            "Option Alignment is missing or unsupported."
+        )
+
+    if not isinstance(liquidity_status, str) or liquidity_status not in LIQUIDITY_STATUSES:
+        return _invalid(
+            "Liquidity Status is missing or unsupported."
+        )
+
+    if not isinstance(economic_status, str) or economic_status not in ECONOMIC_STATUSES:
+        return _invalid(
+            "Economic Status is missing or unsupported."
+        )
+
+    if not isinstance(underlying_momentum, str) or underlying_momentum not in UNDERLYING_MOMENTUM_STATUSES:
+        return _invalid(
+            "Underlying Momentum is missing or unsupported."
+        )
 
     # ---------------------------------------------------------
     # HARD SAFETY CHECKS
@@ -332,3 +517,32 @@ def decide_option_opportunity(
             "for an entry candidate are not yet satisfied."
         ],
     }
+
+
+# ---------------------------------------------------------
+# MULTI-INDEX IDENTITY WRAPPER
+# ---------------------------------------------------------
+
+def decide_option_opportunity(
+    momentum_result,
+    enrichment_result,
+):
+    """
+    Preserve validated underlying identity in every valid decision.
+
+    This is a pre-entry decision only. The Entry Gate remains
+    responsible for final execution qualification.
+    """
+
+    result = _decide_option_opportunity(
+        momentum_result,
+        enrichment_result,
+    )
+
+    if result.get("Status") != "INVALID":
+        if isinstance(enrichment_result, dict):
+            underlying = enrichment_result.get("Underlying")
+            if isinstance(underlying, str):
+                result["Underlying"] = underlying.strip().upper()
+
+    return result

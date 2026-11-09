@@ -1,6 +1,6 @@
 """
 JKJ AI Trader
-Test — Intraday Option Opportunity Decision V7
+Test — Intraday Option Opportunity Decision V8
 """
 
 from modules.intraday_option_opportunity_decision import (
@@ -9,7 +9,7 @@ from modules.intraday_option_opportunity_decision import (
 
 
 print("=" * 55)
-print("JKJ OPTION OPPORTUNITY DECISION V7 TEST")
+print("JKJ OPTION OPPORTUNITY DECISION V8 TEST")
 print("=" * 55)
 
 
@@ -25,6 +25,7 @@ def momentum(
 ):
     return {
         "Status": "READY",
+        "Underlying": "NIFTY",
         "Momentum Score": score,
         "Momentum Status": status,
         "Trade Candidate": candidate,
@@ -40,6 +41,7 @@ def enrichment(
 ):
     return {
         "Status": "READY",
+        "Underlying": "NIFTY",
         "Option Alignment": alignment,
         "Liquidity Status": liquidity,
         "Economic Status": economics,
@@ -428,7 +430,339 @@ assert result["Status"] == "INVALID"
 print("PASS")
 
 
+# ---------------------------------------------------------
+# TEST 13 — MULTI-INDEX IDENTITY
+# ---------------------------------------------------------
+
+print()
+print("TEST 13 — MULTI-INDEX IDENTITY")
+print("-" * 55)
+
+for underlying in ("NIFTY", "BANKNIFTY", "SENSEX"):
+    momentum_data = momentum()
+    enrichment_data = enrichment()
+
+    momentum_data["Underlying"] = underlying
+    enrichment_data["Underlying"] = underlying
+
+    result = decide_option_opportunity(
+        momentum_data,
+        enrichment_data,
+    )
+
+    assert result["Status"] == "READY"
+    assert result["Underlying"] == underlying
+
+    print(underlying, "->", result["Decision"], "| Identity:", result["Underlying"])
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 14 — MISMATCHED INDEX IDENTITY
+# ---------------------------------------------------------
+
+print()
+print("TEST 14 — MISMATCHED INDEX IDENTITY")
+print("-" * 55)
+
+momentum_data = momentum()
+enrichment_data = enrichment()
+
+momentum_data["Underlying"] = "NIFTY"
+enrichment_data["Underlying"] = "BANKNIFTY"
+
+result = decide_option_opportunity(
+    momentum_data,
+    enrichment_data,
+)
+
+assert result["Status"] == "INVALID"
+assert result["Decision"] == "NO TRADE"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 15 — UNSUPPORTED INDEX IDENTITY
+# ---------------------------------------------------------
+
+print()
+print("TEST 15 — UNSUPPORTED INDEX IDENTITY")
+print("-" * 55)
+
+momentum_data = momentum()
+enrichment_data = enrichment()
+
+momentum_data["Underlying"] = "FINNIFTY"
+enrichment_data["Underlying"] = "FINNIFTY"
+
+result = decide_option_opportunity(
+    momentum_data,
+    enrichment_data,
+)
+
+assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 16 — MISSING INDEX IDENTITY
+# ---------------------------------------------------------
+
+print()
+print("TEST 16 — MISSING INDEX IDENTITY")
+print("-" * 55)
+
+momentum_data = momentum()
+enrichment_data = enrichment()
+
+del momentum_data["Underlying"]
+
+result = decide_option_opportunity(
+    momentum_data,
+    enrichment_data,
+)
+
+assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 17 — INVALID NUMERIC VALUES
+# ---------------------------------------------------------
+
+print()
+print("TEST 17 — INVALID NUMERIC VALUES")
+print("-" * 55)
+
+invalid_values = (
+    None,
+    "90",
+    True,
+    float("nan"),
+    float("inf"),
+    10 ** 1000,
+    -1,
+    101,
+)
+
+for value in invalid_values:
+    momentum_data = momentum()
+    momentum_data["Momentum Score"] = value
+
+    result = decide_option_opportunity(
+        momentum_data,
+        enrichment(),
+    )
+
+    assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 18 — INVALID EXHAUSTION VALUES
+# ---------------------------------------------------------
+
+print()
+print("TEST 18 — INVALID EXHAUSTION VALUES")
+print("-" * 55)
+
+invalid_values = (
+    None,
+    "-5",
+    True,
+    float("nan"),
+    float("inf"),
+    10 ** 1000,
+    -15.1,
+    0.1,
+)
+
+for value in invalid_values:
+    momentum_data = momentum()
+    momentum_data["Exhaustion Score"] = value
+
+    result = decide_option_opportunity(
+        momentum_data,
+        enrichment(),
+    )
+
+    assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 19 — STRICT BOOLEAN CANDIDATE
+# ---------------------------------------------------------
+
+print()
+print("TEST 19 — STRICT BOOLEAN CANDIDATE")
+print("-" * 55)
+
+for value in ("False", "True", 0, 1, None):
+    momentum_data = momentum()
+    momentum_data["Trade Candidate"] = value
+
+    result = decide_option_opportunity(
+        momentum_data,
+        enrichment(),
+    )
+
+    assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 20 — CONTRADICTORY MOMENTUM
+# ---------------------------------------------------------
+
+print()
+print("TEST 20 — CONTRADICTORY MOMENTUM")
+print("-" * 55)
+
+momentum_data = momentum(
+    score=90,
+    candidate=False,
+    status="STRONG MOMENTUM",
+)
+
+result = decide_option_opportunity(
+    momentum_data,
+    enrichment(),
+)
+
+assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 21 — INVALID ENRICHMENT CATEGORIES
+# ---------------------------------------------------------
+
+print()
+print("TEST 21 — INVALID ENRICHMENT CATEGORIES")
+print("-" * 55)
+
+invalid_cases = (
+    ("Option Alignment", "UNKNOWN"),
+    ("Liquidity Status", "UNKNOWN"),
+    ("Economic Status", "UNKNOWN"),
+    ("Underlying Momentum", "UNKNOWN"),
+    ("Option Alignment", ["SUPPORTIVE"]),
+    ("Liquidity Status", {}),
+    ("Economic Status", None),
+    ("Underlying Momentum", ["HEALTHY"]),
+)
+
+for field, value in invalid_cases:
+    enrichment_data = enrichment()
+    enrichment_data[field] = value
+
+    result = decide_option_opportunity(
+        momentum(),
+        enrichment_data,
+    )
+
+    assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 22 — MISSING REQUIRED FIELDS
+# ---------------------------------------------------------
+
+print()
+print("TEST 22 — MISSING REQUIRED FIELDS")
+print("-" * 55)
+
+for field in (
+    "Momentum Score",
+    "Momentum Status",
+    "Trade Candidate",
+    "Exhaustion Score",
+):
+    momentum_data = momentum()
+    del momentum_data[field]
+
+    result = decide_option_opportunity(
+        momentum_data,
+        enrichment(),
+    )
+
+    assert result["Status"] == "INVALID"
+
+for field in (
+    "Option Alignment",
+    "Liquidity Status",
+    "Economic Status",
+    "Underlying Momentum",
+):
+    enrichment_data = enrichment()
+    del enrichment_data[field]
+
+    result = decide_option_opportunity(
+        momentum(),
+        enrichment_data,
+    )
+
+    assert result["Status"] == "INVALID"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 23 — UPSTREAM ENRICHMENT INVALID
+# ---------------------------------------------------------
+
+print()
+print("TEST 23 — UPSTREAM ENRICHMENT INVALID")
+print("-" * 55)
+
+enrichment_data = enrichment()
+enrichment_data["Status"] = "INVALID"
+
+result = decide_option_opportunity(
+    momentum(),
+    enrichment_data,
+)
+
+assert result["Status"] == "INVALID"
+assert result["Decision"] == "NO TRADE"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 24 — UNKNOWN ENRICHMENT STATUS
+# ---------------------------------------------------------
+
+print()
+print("TEST 24 — UNKNOWN ENRICHMENT STATUS")
+print("-" * 55)
+
+enrichment_data = enrichment()
+enrichment_data["Status"] = "UNKNOWN"
+
+result = decide_option_opportunity(
+    momentum(),
+    enrichment_data,
+)
+
+assert result["Status"] == "INVALID"
+assert result["Decision"] == "NO TRADE"
+
+print("PASS")
+
+
 print()
 print("=" * 55)
-print("JKJ OPTION OPPORTUNITY DECISION V7 TEST COMPLETE")
+print("JKJ OPTION OPPORTUNITY DECISION V8 TEST COMPLETE")
 print("=" * 55)
