@@ -17,6 +17,9 @@ from unittest.mock import patch
 from modules.intraday_option_paper_position_monitor_adapter import (
     monitor_existing_paper_position,
 )
+from modules.intraday_option_position_observation_bridge import (
+    PositionObservationHistory,
+)
 
 
 def make_open_trade(
@@ -106,11 +109,14 @@ def make_observed(
 
 
 class RecordingFakeKite:
-    def __init__(self, instrument, quote):
+    def __init__(self, instrument, quote, spot_symbol, spot_price=25000.0):
         self.instrument = instrument
         self.quote_data = quote
+        self.spot_symbol = spot_symbol
+        self.spot_price = spot_price
         self.instrument_segments = []
         self.quote_symbols = []
+        self.ltp_symbols = []
 
     def instruments(self, segment):
         self.instrument_segments.append(segment)
@@ -119,6 +125,14 @@ class RecordingFakeKite:
     def quote(self, symbols):
         self.quote_symbols.append(symbols)
         return self.quote_data
+
+    def ltp(self, symbols):
+        self.ltp_symbols.append(symbols)
+        return {
+            self.spot_symbol: {
+                "last_price": self.spot_price,
+            }
+        }
 
 
 def run_mocked_hold_path(
@@ -156,9 +170,16 @@ def run_mocked_hold_path(
         instrument_token=instrument_token,
     )
 
+    spot_symbols = {
+        "NIFTY": "NSE:NIFTY 50",
+        "BANKNIFTY": "NSE:NIFTY BANK",
+        "SENSEX": "BSE:SENSEX",
+    }
+
     fake_kite = RecordingFakeKite(
         instrument=instrument,
         quote=quote,
+        spot_symbol=spot_symbols[underlying],
     )
 
     fake_v10 = {
@@ -178,6 +199,21 @@ def run_mocked_hold_path(
         underlying=underlying,
     )
 
+    observation_history = PositionObservationHistory()
+
+    first_observation = {
+        "Status": "INSUFFICIENT_HISTORY",
+        "Reason": "First observation recorded as baseline.",
+    }
+
+    second_observation = {
+        "Status": "POSITION_CONTEXT_READY",
+        "Momentum Status": "STRONG",
+        "Volume Status": "STRONG",
+        "Underlying Status": "SUPPORTIVE",
+        "Structure Status": "STRONG",
+    }
+
     with patch(
         "modules.intraday_option_paper_position_monitor_adapter."
         "adapt_zerodha_option_quote",
@@ -196,6 +232,10 @@ def run_mocked_hold_path(
         return_value=observed,
     ), patch(
         "modules.intraday_option_paper_position_monitor_adapter."
+        "evaluate_position_observation",
+        side_effect=[first_observation, second_observation],
+    ) as mock_observation, patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
         "monitor_option_paper_position",
         return_value=fake_v10,
     ) as mock_v10, patch(
@@ -204,28 +244,59 @@ def run_mocked_hold_path(
         return_value=fake_exit,
     ) as mock_exit:
 
-        result = monitor_existing_paper_position(
+        first_result = monitor_existing_paper_position(
             kite=fake_kite,
             paper_trade=trade,
             current_time=datetime(2026, 11, 5, 14, 0, 0),
-            momentum_status="STRONG",
-            volume_status="STRONG",
-            underlying_status="SUPPORTIVE",
-            structure_status="STRONG",
+            momentum_status=None,
+            volume_status=None,
+            underlying_status=None,
+            structure_status=None,
+            observation_history=observation_history,
         )
 
-    assert result["Status"] == "PAPER_POSITION_MONITORED"
-    assert result["Market Data Status"] == "VALID"
-    assert result["Trading Symbol"] == trading_symbol
-    assert result["Current Price"] == 1652.0
-    assert result["Decision"] == "HOLD"
-    assert result["Existing Paper Position"] is True
-    assert result["Live Order"] is False
+        assert first_result["Status"] == "INSUFFICIENT_HISTORY"
+        assert first_result["Live Order"] is False
+        assert first_result["Paper Trade"] is False
+        assert mock_v10.call_count == 0
+        assert mock_exit.call_count == 0
 
-    mock_v10.assert_called_once()
-    mock_exit.assert_called_once()
+        second_result = monitor_existing_paper_position(
+            kite=fake_kite,
+            paper_trade=trade,
+            current_time=datetime(2026, 11, 5, 14, 1, 0),
+            momentum_status=None,
+            volume_status=None,
+            underlying_status=None,
+            structure_status=None,
+            observation_history=observation_history,
+        )
 
-    return result, fake_kite
+    assert second_result["Status"] == "PAPER_POSITION_MONITORED"
+    assert second_result["Market Data Status"] == "VALID"
+    assert second_result["Trading Symbol"] == trading_symbol
+    assert second_result["Current Price"] == 1652.0
+    assert second_result["Underlying Spot Price"] == 25000.0
+    assert second_result["Decision"] == "HOLD"
+    assert second_result["Existing Paper Position"] is True
+    assert second_result["Live Order"] is False
+
+    assert fake_kite.ltp_symbols == [
+        [spot_symbols[underlying]],
+        [spot_symbols[underlying]],
+    ]
+
+    assert mock_observation.call_count == 2
+    assert mock_v10.call_count == 1
+    assert mock_exit.call_count == 1
+
+    v10_kwargs = mock_v10.call_args.kwargs
+    assert v10_kwargs["momentum_status"] == "STRONG"
+    assert v10_kwargs["volume_status"] == "STRONG"
+    assert v10_kwargs["underlying_status"] == "SUPPORTIVE"
+    assert v10_kwargs["structure_status"] == "STRONG"
+
+    return second_result, fake_kite
 
 
 def test_nifty_routes_to_nfo():
@@ -238,8 +309,11 @@ def test_nifty_routes_to_nfo():
         expiry="2026-11-03",
     )
 
-    assert fake_kite.instrument_segments == ["NFO"]
-    assert fake_kite.quote_symbols == [["NFO:NIFTY2691525000PE"]]
+    assert fake_kite.instrument_segments == ["NFO", "NFO"]
+    assert fake_kite.quote_symbols == [
+        ["NFO:NIFTY2691525000PE"],
+        ["NFO:NIFTY2691525000PE"],
+    ]
 
     print("PASS: NIFTY NFO HOLD monitoring pipeline completed safely.")
 
@@ -254,8 +328,11 @@ def test_banknifty_routes_to_nfo():
         expiry="2026-11-03",
     )
 
-    assert fake_kite.instrument_segments == ["NFO"]
-    assert fake_kite.quote_symbols == [["NFO:BANKNIFTY26111050000PE"]]
+    assert fake_kite.instrument_segments == ["NFO", "NFO"]
+    assert fake_kite.quote_symbols == [
+        ["NFO:BANKNIFTY26111050000PE"],
+        ["NFO:BANKNIFTY26111050000PE"],
+    ]
     assert result["Trading Symbol"] == "BANKNIFTY26111050000PE"
 
     print("PASS: BANKNIFTY correctly routed through NFO.")
@@ -271,8 +348,11 @@ def test_sensex_routes_to_bfo():
         expiry="2026-11-12",
     )
 
-    assert fake_kite.instrument_segments == ["BFO"]
-    assert fake_kite.quote_symbols == [["BFO:SENSEX26110810000PE"]]
+    assert fake_kite.instrument_segments == ["BFO", "BFO"]
+    assert fake_kite.quote_symbols == [
+        ["BFO:SENSEX26110810000PE"],
+        ["BFO:SENSEX26110810000PE"],
+    ]
     assert result["Trading Symbol"] == "SENSEX26110810000PE"
 
     print("PASS: SENSEX correctly routed through BFO.")
@@ -302,23 +382,74 @@ def test_unsupported_underlying_blocks_before_market_access():
     print("PASS: Unsupported underlying blocked before market access.")
 
 
-def test_missing_context_blocks_before_market_access():
+def test_first_observation_blocks_before_v10():
     trade = make_open_trade()
 
-    result = monitor_existing_paper_position(
-        kite=None,
-        paper_trade=trade,
-        momentum_status=None,
-        volume_status=None,
-        underlying_status=None,
-        structure_status=None,
+    instrument = make_instrument()
+    quote = make_quote()
+    fake_kite = RecordingFakeKite(
+        instrument=instrument,
+        quote=quote,
+        spot_symbol="NSE:NIFTY 50",
     )
 
-    assert result["Status"] == "MONITOR_BLOCKED_DECISION_CONTEXT_UNAVAILABLE"
+    observed = make_observed()
+
+    observation_history = PositionObservationHistory()
+
+    first_observation = {
+        "Status": "INSUFFICIENT_HISTORY",
+        "Reason": "First observation recorded as baseline.",
+    }
+
+    with patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "adapt_zerodha_option_quote",
+        return_value={
+            "Status": "READY",
+            "Trading Symbol": "NIFTY2691525000PE",
+            "Instrument Token": 12125186,
+            "Underlying": "NIFTY",
+            "Current Price": 1652.0,
+            "Volume": 100000,
+            "Last Trade Time": "2026-11-05T13:55:00+05:30",
+        },
+    ), patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "observe_option_market",
+        return_value=observed,
+    ), patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "evaluate_position_observation",
+        return_value=first_observation,
+    ) as mock_observation, patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "monitor_option_paper_position",
+    ) as mock_v10, patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "process_paper_exit",
+    ) as mock_exit:
+
+        result = monitor_existing_paper_position(
+            kite=fake_kite,
+            paper_trade=trade,
+            current_time=datetime(2026, 11, 5, 14, 0, 0),
+            momentum_status=None,
+            volume_status=None,
+            underlying_status=None,
+            structure_status=None,
+            observation_history=observation_history,
+        )
+
+    assert result["Status"] == "INSUFFICIENT_HISTORY"
     assert result["Live Order"] is False
     assert result["Paper Trade"] is False
+    assert fake_kite.ltp_symbols == [["NSE:NIFTY 50"]]
+    mock_observation.assert_called_once()
+    mock_v10.assert_not_called()
+    mock_exit.assert_not_called()
 
-    print("PASS: Missing decision context blocks before market access.")
+    print("PASS: First observation safely blocks before V10.")
 
 
 if __name__ == "__main__":
@@ -326,5 +457,5 @@ if __name__ == "__main__":
     test_banknifty_routes_to_nfo()
     test_sensex_routes_to_bfo()
     test_unsupported_underlying_blocks_before_market_access()
-    test_missing_context_blocks_before_market_access()
+    test_first_observation_blocks_before_v10()
     print("ALL ADAPTER OFFLINE TESTS: PASS")

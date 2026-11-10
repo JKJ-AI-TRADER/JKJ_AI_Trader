@@ -34,6 +34,10 @@ from zoneinfo import ZoneInfo
 from modules.intraday_option_real_market_observer import (
     observe_option_market,
 )
+from modules.intraday_option_position_observation_bridge import (
+    PositionObservationHistory,
+    evaluate_position_observation,
+)
 from modules.intraday_option_paper_position_monitor import (
     monitor_option_paper_position,
 )
@@ -49,6 +53,14 @@ PAPER_TRADE = False
 
 DEFAULT_MAX_QUOTE_AGE_SECONDS = 30
 DEFAULT_MAX_HOLDING_MINUTES = 60
+
+_DEFAULT_POSITION_OBSERVATION_HISTORY = PositionObservationHistory()
+
+_UNDERLYING_SPOT_SYMBOLS = {
+    "NIFTY": "NSE:NIFTY 50",
+    "BANKNIFTY": "NSE:NIFTY BANK",
+    "SENSEX": "BSE:SENSEX",
+}
 
 
 def _finite_positive(value: Any) -> Optional[float]:
@@ -359,6 +371,23 @@ def _validate_observed_quote(
     }
 
 
+def _get_underlying_spot(kite, underlying: str) -> Optional[float]:
+    symbol = _UNDERLYING_SPOT_SYMBOLS.get(underlying)
+    if symbol is None:
+        return None
+
+    response = kite.ltp([symbol])
+
+    if not isinstance(response, dict):
+        return None
+
+    payload = response.get(symbol)
+    if not isinstance(payload, dict):
+        return None
+
+    return _finite_positive(payload.get("last_price"))
+
+
 def monitor_existing_paper_position(
     kite,
     paper_trade: Dict[str, Any],
@@ -369,13 +398,15 @@ def monitor_existing_paper_position(
     volume_status: Optional[str] = None,
     underlying_status: Optional[str] = None,
     structure_status: Optional[str] = None,
+    observation_history: Optional[PositionObservationHistory] = None,
 ) -> Dict[str, Any]:
     """
     Monitor one recovered OPEN paper position.
 
-    Decision-context statuses must be supplied explicitly. The adapter
-    never invents them. Missing context therefore blocks V10 evaluation
-    and any exit mutation.
+    Decision context is derived from the position observation bridge.
+    The adapter does not invent or override that context. V10 evaluation
+    and any exit mutation are blocked until the bridge reports a complete
+    POSITION_CONTEXT_READY result.
     """
 
     if LIVE_ORDER is not False or PAPER_TRADE is not False:
@@ -406,28 +437,6 @@ def monitor_existing_paper_position(
         return {
             "Status": "MONITOR_BLOCKED_TRADE_IDENTITY_INVALID",
             "Reason": "Persisted paper-trade identity is incomplete or invalid.",
-            "Live Order": False,
-            "Paper Trade": False,
-        }
-
-    required_context = {
-        "Momentum Status": momentum_status,
-        "Volume Status": volume_status,
-        "Underlying Status": underlying_status,
-        "Structure Status": structure_status,
-    }
-
-    if any(
-        not isinstance(value, str) or not value.strip()
-        for value in required_context.values()
-    ):
-        return {
-            "Status": "MONITOR_BLOCKED_DECISION_CONTEXT_UNAVAILABLE",
-            "Reason": (
-                "Current momentum/volume/underlying/structure context "
-                "was not supplied; V10 evaluation and exit mutation blocked."
-            ),
-            "Required Context": required_context,
             "Live Order": False,
             "Paper Trade": False,
         }
@@ -514,6 +523,91 @@ def monitor_existing_paper_position(
 
         current_price = quote_validation["Current Price"]
 
+        underlying_spot = _get_underlying_spot(
+            kite=kite,
+            underlying=identity["Underlying"],
+        )
+
+        if underlying_spot is None:
+            return {
+                "Status": "MONITOR_BLOCKED_UNDERLYING_SPOT",
+                "Reason": (
+                    "Fresh underlying spot could not be safely obtained."
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        history = (
+            observation_history
+            if observation_history is not None
+            else _DEFAULT_POSITION_OBSERVATION_HISTORY
+        )
+
+        observation_context = evaluate_position_observation(
+            history=history,
+            paper_trade=paper_trade,
+            validated_option_data=quote_validation,
+            underlying_spot=underlying_spot,
+            current_time=current_time,
+        )
+
+        if not isinstance(observation_context, dict):
+            return {
+                "Status": "MONITOR_BLOCKED_POSITION_OBSERVATION",
+                "Reason": "Position observation bridge returned an invalid result.",
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        observation_status = observation_context.get("Status")
+
+        if observation_status == "INSUFFICIENT_HISTORY":
+            return {
+                "Status": "INSUFFICIENT_HISTORY",
+                "Reason": observation_context.get("Reason"),
+                "Observation Context": observation_context,
+                "Underlying Spot Price": underlying_spot,
+                "Trading Symbol": identity["Trading Symbol"],
+                "Instrument Token": identity["Instrument Token"],
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        if observation_status != "POSITION_CONTEXT_READY":
+            return {
+                "Status": "MONITOR_BLOCKED_POSITION_OBSERVATION",
+                "Reason": observation_context.get("Reason"),
+                "Observation Context": observation_context,
+                "Underlying Spot Price": underlying_spot,
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        derived_context = {
+            "Momentum Status": observation_context.get("Momentum Status"),
+            "Volume Status": observation_context.get("Volume Status"),
+            "Underlying Status": observation_context.get("Underlying Status"),
+            "Structure Status": observation_context.get("Structure Status"),
+        }
+
+        if any(
+            not isinstance(value, str) or not value.strip()
+            for value in derived_context.values()
+        ):
+            return {
+                "Status": "MONITOR_BLOCKED_POSITION_CONTEXT_INVALID",
+                "Reason": "Position observation bridge did not provide complete V10 context.",
+                "Observation Context": observation_context,
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        momentum_status = derived_context["Momentum Status"]
+        volume_status = derived_context["Volume Status"]
+        underlying_status = derived_context["Underlying Status"]
+        structure_status = derived_context["Structure Status"]
+
         monitor_result = monitor_option_paper_position(
             trade=paper_trade,
             current_price=current_price,
@@ -581,7 +675,9 @@ def monitor_existing_paper_position(
             "Trading Symbol": identity["Trading Symbol"],
             "Instrument Token": identity["Instrument Token"],
             "Current Price": current_price,
+            "Underlying Spot Price": underlying_spot,
             "Holding Minutes": holding_minutes,
+            "Observation Context": observation_context,
             "Decision": decision,
             "V10 Result": monitor_result,
             "Exit Result": exit_result,
