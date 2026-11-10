@@ -58,6 +58,36 @@ class PositionObservationHistory:
         self._previous_by_trade_id[str(trade_id)] = observation
 
 
+def _validate_market_identity(
+    validated_option_data: Dict[str, Any],
+    paper_trade: Dict[str, Any],
+) -> Optional[str]:
+    identity_pairs = (
+        ("Trading Symbol", "Symbol"),
+        ("Instrument Token", "Instrument Token"),
+        ("Underlying", "Underlying"),
+    )
+
+    for market_field, trade_field in identity_pairs:
+        market_value = validated_option_data.get(market_field)
+        trade_value = paper_trade.get(trade_field)
+
+        if market_value is None:
+            return (
+                f"Market-data identity missing: "
+                f"{market_field} is required for position identity validation."
+            )
+
+        if market_value != trade_value:
+            return (
+                f"Market-data identity mismatch: "
+                f"{market_field}={market_value!r} "
+                f"does not match paper-trade {trade_field}={trade_value!r}."
+            )
+
+    return None
+
+
 def _trade_id(paper_trade: Dict[str, Any]) -> Optional[str]:
     value = paper_trade.get("Trade ID")
 
@@ -154,6 +184,22 @@ def evaluate_position_observation(
         return {
             "Status": "REJECTED",
             "Reason": "Open paper trade is missing Trade ID.",
+        }
+
+    identity_error = _validate_market_identity(
+        validated_option_data=validated_option_data,
+        paper_trade=paper_trade,
+    )
+
+    if identity_error is not None:
+        return {
+            "Status": "POSITION_IDENTITY_BLOCKED",
+            "Reason": identity_error,
+            "Trade ID": trade_id,
+            "Decision": None,
+            "Journal Mutation": False,
+            "Live Order": False,
+            "Paper Trade": False,
         }
 
     observation = _build_position_observation(

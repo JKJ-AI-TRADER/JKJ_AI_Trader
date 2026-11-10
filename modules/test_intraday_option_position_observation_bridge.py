@@ -227,6 +227,38 @@ class TestIntradayOptionPositionObservationBridge(unittest.TestCase):
                     symbol,
                 )
 
+    def test_market_data_identity_mismatch_cannot_be_overwritten(self):
+        history = PositionObservationHistory()
+        paper_trade = make_paper_trade(
+            underlying="NIFTY",
+            symbol="NIFTY2691525000CE",
+        )
+
+        result = evaluate_position_observation(
+            history=history,
+            paper_trade=paper_trade,
+            validated_option_data=make_validated_option_data(
+                underlying="BANKNIFTY",
+                symbol="BANKNIFTY2691255000CE",
+            ),
+            underlying_spot=55500.0,
+            current_time=make_time(0),
+        )
+
+        self.assertEqual(
+            result["Status"],
+            "POSITION_IDENTITY_BLOCKED",
+        )
+        self.assertIn(
+            "Market-data identity mismatch",
+            result["Reason"],
+        )
+        self.assertIsNone(history.get_previous("T001"))
+        self.assertIsNone(result["Decision"])
+        self.assertFalse(result["Journal Mutation"])
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
     def test_identity_mismatch_is_blocked(self):
         history = PositionObservationHistory()
         paper_trade = make_paper_trade()
