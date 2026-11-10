@@ -368,6 +368,10 @@ def _validate_observed_quote(
         "Expiry": instrument.get("expiry"),
         "Strike": instrument.get("strike"),
         "Option Type": instrument.get("instrument_type"),
+        "Volume": observed.get("Volume"),
+        "Open Interest": observed.get("Open Interest"),
+        "Last Trade Time": observed.get("Last Trade Time"),
+        "Observation Timestamp": observed.get("Observation Timestamp"),
     }
 
 
@@ -544,10 +548,13 @@ def monitor_existing_paper_position(
             else _DEFAULT_POSITION_OBSERVATION_HISTORY
         )
 
+        observation_payload = dict(quote_validation)
+        observation_payload["Status"] = "READY"
+
         observation_context = evaluate_position_observation(
             history=history,
             paper_trade=paper_trade,
-            validated_option_data=quote_validation,
+            validated_option_data=observation_payload,
             underlying_spot=underlying_spot,
             current_time=current_time,
         )

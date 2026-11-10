@@ -452,10 +452,183 @@ def test_first_observation_blocks_before_v10():
     print("PASS: First observation safely blocks before V10.")
 
 
+def test_real_bridge_movement_context_reaches_v10():
+    """
+    True adapter-boundary integration test.
+
+    External boundaries remain mocked:
+        - Zerodha quote adaptation
+        - Zerodha market observation
+        - V10 decision
+        - paper-exit mutation
+
+    The following production layers execute for real:
+        PositionObservationHistory
+        -> Movement Adapter
+        -> Position Context
+        -> Adapter V10 handoff
+    """
+    trade = make_open_trade()
+    trade["Trade ID"] = "PAPER-INTEGRATION-001"
+
+    instrument = make_instrument()
+    quote = make_quote()
+
+    fake_kite = RecordingFakeKite(
+        instrument=instrument,
+        quote=quote,
+        spot_symbol="NSE:NIFTY 50",
+        spot_price=25000.0,
+    )
+
+    observation_history = PositionObservationHistory()
+
+    first_observed = make_observed()
+    first_observed.update(
+        {
+            "Expiry": trade["Expiry"],
+            "Strike": trade["Strike"],
+            "Option Type": trade["Option Type"],
+            "Current Price": 1652.0,
+            "Volume": 100000,
+            "Open Interest": 50000,
+            "Timestamp": "2026-11-05T14:00:00+05:30",
+            "Underlying Spot Price": 25000.0,
+            "Status": "READY",
+        }
+    )
+
+    second_observed = dict(first_observed)
+    second_observed.update(
+        {
+            "Current Price": 1680.0,
+            "Volume": 120000,
+            "Open Interest": 52000,
+            "Timestamp": "2026-11-05T14:01:00+05:30",
+            "Underlying Spot Price": 24980.0,
+        }
+    )
+
+    fake_v10 = {
+        "Status": "READY",
+        "Decision": "HOLD",
+        "Current Price": 1680.0,
+    }
+
+    fake_exit = {
+        "Status": "HOLD",
+        "Position Status": "HOLD",
+    }
+
+    with patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "adapt_zerodha_option_quote",
+        return_value={
+            "Status": "READY",
+            "Trading Symbol": trade["Symbol"],
+            "Instrument Token": trade["Instrument Token"],
+            "Underlying": trade["Underlying"],
+            "Current Price": 1652.0,
+            "Volume": 100000,
+            "Open Interest": 50000,
+            "Last Trade Time": "2026-11-05T14:00:00+05:30",
+        },
+    ), patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "observe_option_market",
+        side_effect=[first_observed, second_observed],
+    ), patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "monitor_option_paper_position",
+        return_value=fake_v10,
+    ) as mock_v10, patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "process_paper_exit",
+        return_value=fake_exit,
+    ) as mock_exit:
+
+        first_result = monitor_existing_paper_position(
+            kite=fake_kite,
+            paper_trade=trade,
+            current_time=datetime(2026, 11, 5, 14, 0, 0),
+            observation_history=observation_history,
+        )
+
+        assert first_result["Status"] == "INSUFFICIENT_HISTORY"
+        assert mock_v10.call_count == 0
+        assert mock_exit.call_count == 0
+
+        # The bridge obtains the underlying spot from the real adapter path.
+        # Move the fake spot before the second observation so the real
+        # movement adapter sees NIFTY 25000 -> 24980.
+        fake_kite.spot_price = 24980.0
+
+        second_result = monitor_existing_paper_position(
+            kite=fake_kite,
+            paper_trade=trade,
+            current_time=datetime(2026, 11, 5, 14, 1, 0),
+            observation_history=observation_history,
+        )
+
+    assert second_result["Status"] == "PAPER_POSITION_MONITORED"
+    assert second_result["Decision"] == "HOLD"
+    assert second_result["Live Order"] is False
+    assert second_result["Existing Paper Position"] is True
+
+    # These values must come from the REAL movement/context chain,
+    # not from a mocked evaluate_position_observation().
+    v10_kwargs = mock_v10.call_args.kwargs
+
+    assert v10_kwargs["momentum_status"] == "STRONG"
+    assert v10_kwargs["volume_status"] == "SUPPORTIVE"
+    assert v10_kwargs["underlying_status"] == "SUPPORTIVE"
+    assert v10_kwargs["structure_status"] == "INSUFFICIENT_EVIDENCE"
+
+    # The same real context must reach the exit boundary.
+    exit_kwargs = mock_exit.call_args.kwargs
+
+    assert exit_kwargs["exit_signal"] == "HOLD"
+    assert exit_kwargs["momentum_status"] == "STRONG"
+    assert exit_kwargs["volume_status"] == "SUPPORTIVE"
+    assert exit_kwargs["underlying_status"] == "SUPPORTIVE"
+    assert exit_kwargs["structure_status"] == "INSUFFICIENT_EVIDENCE"
+
+    # Confirm the real observation bridge produced analyzed movement
+    # and evaluated context before V10 was allowed to run.
+    observation_context = second_result["Observation Context"]
+
+    assert observation_context["Status"] == "POSITION_CONTEXT_READY"
+
+    movement = observation_context["Movement Result"]
+    context = observation_context["Context Result"]
+
+    assert movement["Status"] == "ANALYZED"
+    assert movement["Option Direction"] == "UP"
+    assert movement["Underlying Direction"] == "DOWN"
+    assert movement["Movement Relationship"] == "DIVERGING"
+    assert movement["Volume Behaviour"] == "INCREASING"
+    assert movement["Open Interest Behaviour"] == "INCREASING"
+
+    assert context["Status"] == "CONTEXT_EVALUATED"
+    assert context["Momentum Status"] == "STRONG"
+    assert context["Volume Status"] == "SUPPORTIVE"
+    assert context["Underlying Status"] == "SUPPORTIVE"
+    assert context["Structure Status"] == "INSUFFICIENT_EVIDENCE"
+
+    assert mock_v10.call_count == 1
+    assert mock_exit.call_count == 1
+
+    print(
+        "PASS: Real observation bridge -> movement -> context -> V10 "
+        "handoff completed safely."
+    )
+
+
 if __name__ == "__main__":
     test_nifty_routes_to_nfo()
     test_banknifty_routes_to_nfo()
     test_sensex_routes_to_bfo()
     test_unsupported_underlying_blocks_before_market_access()
     test_first_observation_blocks_before_v10()
+    test_real_bridge_movement_context_reaches_v10()
     print("ALL ADAPTER OFFLINE TESTS: PASS")
