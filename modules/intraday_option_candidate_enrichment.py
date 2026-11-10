@@ -1,6 +1,6 @@
 """
 JKJ AI Trader
-Intraday Option Candidate Enrichment V6
+Intraday Option Candidate Enrichment V7
 
 Purpose:
 Combine an option candidate with the additional information
@@ -13,6 +13,25 @@ This module does NOT:
 - modify the Momentum Engine
 - modify main.py
 """
+
+import math
+
+
+SUPPORTED_UNDERLYINGS = (
+    "NIFTY",
+    "BANKNIFTY",
+    "SENSEX",
+)
+
+
+def _is_finite_number(value):
+    """Accept finite integers/floats, but reject booleans."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
 
 
 def enrich_option_candidate(
@@ -32,7 +51,7 @@ def enrich_option_candidate(
         Standardized option market data.
 
     underlying_data : dict
-        Current underlying NIFTY market information.
+        Current market information for the identified underlying index.
 
     spread_percentage : float, optional
         Current bid/ask spread percentage.
@@ -120,11 +139,32 @@ def enrich_option_candidate(
     # OPTION VALIDATION
     # ---------------------------------------------------------
 
-    if option_data["Underlying"] != "NIFTY":
+    if option_data["Underlying"] not in SUPPORTED_UNDERLYINGS:
         return {
             "Status": "INVALID",
             "Reasons": [
-                "Only NIFTY options are supported in V6."
+                f"Unsupported underlying: "
+                f"{option_data['Underlying']}. "
+                f"Supported: {', '.join(SUPPORTED_UNDERLYINGS)}."
+            ],
+        }
+
+    underlying_identity = underlying_data.get("Underlying")
+
+    if underlying_identity not in SUPPORTED_UNDERLYINGS:
+        return {
+            "Status": "INVALID",
+            "Reasons": [
+                "Underlying data must contain a supported Underlying identity."
+            ],
+        }
+
+    if underlying_identity != option_data["Underlying"]:
+        return {
+            "Status": "INVALID",
+            "Reasons": [
+                "Underlying identity mismatch: option and underlying "
+                "market data refer to different indices."
             ],
         }
 
@@ -137,6 +177,21 @@ def enrich_option_candidate(
             "Reasons": [
                 "Option type must be CE or PE."
             ],
+        }
+
+    for field in ("Strike", "Current Price", "Volume"):
+        if not _is_finite_number(option_data[field]):
+            return {
+                "Status": "INVALID",
+                "Reasons": [
+                    f"Option {field} must be a finite number and not Boolean."
+                ],
+            }
+
+    if option_data["Strike"] <= 0:
+        return {
+            "Status": "INVALID",
+            "Reasons": ["Option strike must be greater than zero."],
         }
 
     if option_data["Current Price"] <= 0:
@@ -163,23 +218,30 @@ def enrich_option_candidate(
 
         value = underlying_data[field]
 
-        if not isinstance(
-            value,
-            (int, float)
-        ):
+        if not _is_finite_number(value):
             return {
                 "Status": "INVALID",
                 "Reasons": [
-                    f"Underlying {field} must be numeric."
+                    f"Underlying {field} must be a finite number and not Boolean."
                 ],
             }
 
-    if underlying_data["Current Price"] <= 0:
+    if (
+        underlying_data["Current Price"] <= 0
+        or underlying_data["MA20"] <= 0
+        or underlying_data["MA50"] <= 0
+    ):
         return {
             "Status": "INVALID",
             "Reasons": [
-                "Underlying current price must be greater than zero."
+                "Underlying price and moving averages must be greater than zero."
             ],
+        }
+
+    if not 0 <= underlying_data["RSI"] <= 100:
+        return {
+            "Status": "INVALID",
+            "Reasons": ["Underlying RSI must be between 0 and 100."],
         }
 
     # ---------------------------------------------------------
@@ -198,14 +260,11 @@ def enrich_option_candidate(
         if value is None:
             continue
 
-        if not isinstance(
-            value,
-            (int, float)
-        ):
+        if not _is_finite_number(value):
             return {
                 "Status": "INVALID",
                 "Reasons": [
-                    f"{field} must be numeric."
+                    f"{field} must be a finite number and not Boolean."
                 ],
             }
 

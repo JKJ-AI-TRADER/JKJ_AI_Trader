@@ -1,6 +1,6 @@
 """
 JKJ AI Trader
-Test — Intraday Option Candidate Enrichment V6
+Test — Intraday Option Candidate Enrichment V7
 """
 
 from modules.intraday_option_candidate_enrichment import (
@@ -9,7 +9,7 @@ from modules.intraday_option_candidate_enrichment import (
 
 
 print("=" * 52)
-print("JKJ OPTION CANDIDATE ENRICHMENT V6 TEST")
+print("JKJ OPTION CANDIDATE ENRICHMENT V7 TEST")
 print("=" * 52)
 
 
@@ -29,6 +29,7 @@ option_data = {
 
 
 underlying_data = {
+    "Underlying": "NIFTY",
     "Current Price": 23420.00,
     "MA20": 23380.00,
     "MA50": 23320.00,
@@ -90,6 +91,7 @@ pe_option_data = {
 
 
 bearish_underlying = {
+    "Underlying": "NIFTY",
     "Current Price": 23200.00,
     "MA20": 23300.00,
     "MA50": 23400.00,
@@ -131,6 +133,7 @@ print("TEST 3 — MIXED MARKET")
 print("-" * 52)
 
 mixed_underlying = {
+    "Underlying": "NIFTY",
     "Current Price": 23350.00,
     "MA20": 23320.00,
     "MA50": 23380.00,
@@ -325,5 +328,243 @@ print("PASS")
 
 print()
 print("=" * 52)
-print("JKJ OPTION CANDIDATE ENRICHMENT V6 TEST COMPLETE")
+print("JKJ OPTION CANDIDATE ENRICHMENT V7 TEST COMPLETE")
 print("=" * 52)
+
+# ---------------------------------------------------------
+# TEST 11 — BANKNIFTY SUPPORT
+# ---------------------------------------------------------
+
+print()
+print("TEST 11 — BANKNIFTY SUPPORT")
+print("-" * 52)
+
+banknifty_option = {
+    **option_data,
+    "Trading Symbol": "BANKNIFTY26NOV59000CE",
+    "Underlying": "BANKNIFTY",
+    "Strike": 59000,
+}
+
+banknifty_underlying = {
+    **underlying_data,
+    "Underlying": "BANKNIFTY",
+}
+
+result = enrich_option_candidate(
+    option_data=banknifty_option,
+    underlying_data=banknifty_underlying,
+    spread_percentage=0.10,
+    remaining_profit_percentage=2.50,
+    risk_reward_ratio=2.00,
+)
+
+print("Status:", result["Status"])
+print("Underlying:", result.get("Underlying"))
+
+assert result["Status"] == "READY"
+assert result["Underlying"] == "BANKNIFTY"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 12 — SENSEX SUPPORT
+# ---------------------------------------------------------
+
+print()
+print("TEST 12 — SENSEX SUPPORT")
+print("-" * 52)
+
+sensex_option = {
+    **option_data,
+    "Trading Symbol": "SENSEX26NOV81000CE",
+    "Underlying": "SENSEX",
+    "Strike": 81000,
+}
+
+sensex_underlying = {
+    **underlying_data,
+    "Underlying": "SENSEX",
+}
+
+result = enrich_option_candidate(
+    option_data=sensex_option,
+    underlying_data=sensex_underlying,
+    spread_percentage=0.10,
+    remaining_profit_percentage=2.50,
+    risk_reward_ratio=2.00,
+)
+
+print("Status:", result["Status"])
+print("Underlying:", result.get("Underlying"))
+
+assert result["Status"] == "READY"
+assert result["Underlying"] == "SENSEX"
+
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 13 — UNDERLYING IDENTITY MISMATCH
+# ---------------------------------------------------------
+
+print()
+print("TEST 13 — UNDERLYING IDENTITY MISMATCH")
+print("-" * 52)
+
+result = enrich_option_candidate(
+    option_data=banknifty_option,
+    underlying_data=underlying_data,
+)
+
+assert result["Status"] == "INVALID"
+assert "identity mismatch" in result["Reasons"][0].lower()
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 14 — MISSING UNDERLYING IDENTITY
+# ---------------------------------------------------------
+
+print()
+print("TEST 14 — MISSING UNDERLYING IDENTITY")
+print("-" * 52)
+
+underlying_without_identity = {
+    key: value
+    for key, value in underlying_data.items()
+    if key != "Underlying"
+}
+
+result = enrich_option_candidate(
+    option_data=option_data,
+    underlying_data=underlying_without_identity,
+)
+
+assert result["Status"] == "INVALID"
+assert "identity" in result["Reasons"][0].lower()
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 15 — NON-FINITE UNDERLYING VALUE
+# ---------------------------------------------------------
+
+print()
+print("TEST 15 — NON-FINITE UNDERLYING VALUE")
+print("-" * 52)
+
+invalid_underlying = {
+    **underlying_data,
+    "MA20": float("nan"),
+}
+
+result = enrich_option_candidate(
+    option_data=option_data,
+    underlying_data=invalid_underlying,
+)
+
+assert result["Status"] == "INVALID"
+print("PASS")
+
+
+# ---------------------------------------------------------
+# TEST 16 — UNSUPPORTED UNDERLYING
+# ---------------------------------------------------------
+
+print()
+print("TEST 16 — UNSUPPORTED UNDERLYING")
+print("-" * 52)
+
+unsupported_option = {
+    **option_data,
+    "Trading Symbol": "FINNIFTY26NOV25000CE",
+    "Underlying": "FINNIFTY",
+}
+
+result = enrich_option_candidate(
+    option_data=unsupported_option,
+    underlying_data=underlying_data,
+)
+
+print("Status:", result["Status"])
+print("Reasons:", result["Reasons"])
+
+assert result["Status"] == "INVALID"
+assert "Unsupported underlying" in result["Reasons"][0]
+
+print("PASS")
+
+# ---------------------------------------------------------
+# TEST 17–24 — NUMERIC EDGE-CASE VALIDATION
+# ---------------------------------------------------------
+
+print()
+print("TEST 17–24 — NUMERIC EDGE-CASE VALIDATION")
+print("-" * 52)
+
+numeric_edge_cases = [
+    (
+        "Boolean option price",
+        {**option_data, "Current Price": True},
+        underlying_data,
+        {},
+    ),
+    (
+        "Boolean option volume",
+        {**option_data, "Volume": True},
+        underlying_data,
+        {},
+    ),
+    (
+        "Infinite option strike",
+        {**option_data, "Strike": float("inf")},
+        underlying_data,
+        {},
+    ),
+    (
+        "NaN option price",
+        {**option_data, "Current Price": float("nan")},
+        underlying_data,
+        {},
+    ),
+    (
+        "Boolean underlying RSI",
+        option_data,
+        {**underlying_data, "RSI": True},
+        {},
+    ),
+    (
+        "NaN spread",
+        option_data,
+        underlying_data,
+        {"spread_percentage": float("nan")},
+    ),
+    (
+        "Infinite remaining profit",
+        option_data,
+        underlying_data,
+        {"remaining_profit_percentage": float("inf")},
+    ),
+    (
+        "Boolean risk/reward",
+        option_data,
+        underlying_data,
+        {"risk_reward_ratio": True},
+    ),
+]
+
+for name, test_option, test_underlying, optional_values in numeric_edge_cases:
+    result = enrich_option_candidate(
+        option_data=test_option,
+        underlying_data=test_underlying,
+        **optional_values,
+    )
+
+    assert result["Status"] == "INVALID", (
+        f"FAIL: {name} was not rejected. Result: {result}"
+    )
+    print(f"PASS — {name}")
+
+print("All numeric edge-case tests passed.")
