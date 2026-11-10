@@ -62,7 +62,24 @@ def adapt_zerodha_option_quote(
             "Reasons": ["Instrument Token is required."],
         }
 
-    quote_key = f"NFO:{trading_symbol}"
+    underlying_exchange = {
+        "NIFTY": "NFO",
+        "BANKNIFTY": "NFO",
+        "SENSEX": "BFO",
+    }
+
+    normalized_underlying = str(underlying).strip().upper()
+    exchange = underlying_exchange.get(normalized_underlying)
+
+    if exchange is None:
+        return {
+            "Status": "INVALID",
+            "Reasons": [
+                f"Unsupported underlying: {normalized_underlying}."
+            ],
+        }
+
+    quote_key = f"{exchange}:{trading_symbol}"
 
     raw_data = quote_response.get(quote_key)
 
