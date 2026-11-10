@@ -64,8 +64,21 @@ def create_option_market_data(
     if instrument_token is None:
         return _invalid("Instrument token is required.")
 
-    if underlying != "NIFTY":
-        return _invalid("Only NIFTY options are supported in V3.")
+    if not isinstance(underlying, str) or not underlying.strip():
+        return _invalid("Underlying is required.")
+
+    underlying = underlying.strip().upper()
+
+    supported_underlyings = {
+        "NIFTY",
+        "BANKNIFTY",
+        "SENSEX",
+    }
+
+    if underlying not in supported_underlyings:
+        return _invalid(
+            f"Unsupported underlying: {underlying}."
+        )
 
     if option_type not in ("CE", "PE"):
         return _invalid("Option type must be CE or PE.")
