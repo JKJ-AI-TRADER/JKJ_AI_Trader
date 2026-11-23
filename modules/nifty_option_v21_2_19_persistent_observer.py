@@ -26,6 +26,7 @@ Design:
 from __future__ import annotations
 
 import time
+import math
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -42,8 +43,6 @@ from modules.nifty_option_v21_2_18_5_4_intraday_movement_analyzer import (
 from modules.nifty_option_v21_2_18_early_surge_scanner import (
     _build_universe,
     _get_nifty_spot,
-    _quote_initial_data,
-    _ltp_batch,
 )
 
 from modules.nifty_option_v21_2_18_baseline_store import (
@@ -81,6 +80,357 @@ def _timestamp() -> str:
     )
 
 
+INDEX_CONFIG = {
+    "NIFTY": {
+        "exchange": "NFO",
+        "spot_key": "NSE:NIFTY 50",
+    },
+    "SENSEX": {
+        "exchange": "BFO",
+        "spot_key": "BSE:SENSEX",
+    },
+}
+
+
+def _get_index_spot(kite, underlying: str):
+    """Return the live spot price for a supported index."""
+    config = INDEX_CONFIG.get(underlying)
+
+    if config is None:
+        return None
+
+    try:
+        data = kite.ltp(config["spot_key"])
+        item = data.get(config["spot_key"], {})
+        value = item.get("last_price")
+
+        if value is None:
+            return None
+
+        return float(value)
+
+    except Exception:
+        return None
+
+
+def _expiry_as_date(value):
+    """Normalize broker expiry values to a date."""
+    if value is None:
+        return None
+
+    if hasattr(value, "date"):
+        try:
+            return value.date()
+        except Exception:
+            pass
+
+    return value
+
+
+def _select_current_expiry(
+    instruments,
+    underlying: str,
+):
+    """Select the nearest valid expiry for one supported index."""
+
+    today = datetime.now().date()
+
+    expiries = []
+
+    for item in instruments:
+        if item.get("name") != underlying:
+            continue
+
+        if item.get("instrument_type") not in {"CE", "PE"}:
+            continue
+
+        expiry = _expiry_as_date(
+            item.get("expiry")
+        )
+
+        if expiry is None:
+            continue
+
+        try:
+            if expiry >= today:
+                expiries.append(expiry)
+        except TypeError:
+            continue
+
+    if not expiries:
+        return None
+
+    return min(expiries)
+
+
+def _build_index_universe(
+    instruments,
+    spot: float,
+    underlying: str,
+    strikes_each_side: int,
+):
+    """
+    Build an actual broker-listed option universe for one index.
+
+    Important:
+        - Uses actual strikes from Kite instruments.
+        - Does not synthesize strikes.
+        - Selects CE + PE around ATM.
+        - Carries Underlying and Exchange identity.
+    """
+
+    config = INDEX_CONFIG.get(underlying)
+
+    if config is None:
+        return None, []
+
+    expiry = _select_current_expiry(
+        instruments,
+        underlying,
+    )
+
+    if expiry is None:
+        return None, []
+
+    rows = []
+
+    for item in instruments:
+        if item.get("name") != underlying:
+            continue
+
+        if item.get("instrument_type") not in {"CE", "PE"}:
+            continue
+
+        item_expiry = _expiry_as_date(
+            item.get("expiry")
+        )
+
+        if item_expiry != expiry:
+            continue
+
+        try:
+            strike = float(item.get("strike"))
+        except (TypeError, ValueError):
+            continue
+
+        row = dict(item)
+        row["Underlying"] = underlying
+        row["Exchange"] = config["exchange"]
+
+        rows.append(row)
+
+    if not rows:
+        return expiry, []
+
+    strikes = sorted(
+        {
+            float(item["strike"])
+            for item in rows
+        }
+    )
+
+    if not strikes:
+        return expiry, []
+
+    atm_index = min(
+        range(len(strikes)),
+        key=lambda i: abs(
+            strikes[i] - float(spot)
+        ),
+    )
+
+    low = max(
+        0,
+        atm_index - int(strikes_each_side),
+    )
+
+    high = min(
+        len(strikes),
+        atm_index + int(strikes_each_side) + 1,
+    )
+
+    selected_strikes = set(
+        strikes[low:high]
+    )
+
+    universe = [
+        item
+        for item in rows
+        if float(item["strike"])
+        in selected_strikes
+    ]
+
+    universe.sort(
+        key=lambda item: (
+            float(item.get("strike", 0)),
+            item.get("instrument_type", ""),
+        )
+    )
+
+    return expiry, universe
+
+
+def _build_multi_index_universe(
+    kite,
+    strikes_each_side: int,
+):
+    """
+    Build the combined V21.2.19 observation universe.
+
+    V21.2.19 currently supports:
+        NIFTY  -> NFO
+        SENSEX -> BFO
+    """
+
+    combined = []
+    metadata = {}
+
+    for underlying in ("NIFTY", "SENSEX"):
+
+        exchange = INDEX_CONFIG[
+            underlying
+        ]["exchange"]
+
+        print()
+        print(
+            f"Loading {exchange} instruments "
+            f"for {underlying}..."
+        )
+
+        try:
+            instruments = kite.instruments(exchange)
+        except Exception as instrument_error:
+            print(
+                f"{exchange} instrument request failed: "
+                f"{type(instrument_error).__name__}"
+            )
+            metadata[underlying] = {
+                "Status": "INSTRUMENTS_UNAVAILABLE",
+                "Exchange": exchange,
+                "Spot": None,
+                "Expiry": None,
+                "Universe Count": 0,
+                "Reason": f"Failed to load {exchange} instruments.",
+                "Error Type": type(instrument_error).__name__,
+            }
+            continue
+
+        print(
+            f"{exchange} instruments loaded: "
+            f"{len(instruments)}"
+        )
+
+        spot = _get_index_spot(
+            kite,
+            underlying,
+        )
+
+        if spot is None:
+            print(
+                f"{underlying} Spot: "
+                f"UNAVAILABLE"
+            )
+            metadata[underlying] = {
+                "Status": "SPOT_UNAVAILABLE",
+                "Exchange": exchange,
+                "Spot": None,
+                "Expiry": None,
+                "Universe Count": 0,
+            }
+            continue
+
+        expiry, universe = (
+            _build_index_universe(
+                instruments,
+                spot,
+                underlying,
+                strikes_each_side,
+            )
+        )
+
+        print(
+            f"{underlying} Spot: "
+            f"{spot}"
+        )
+
+        print(
+            f"{underlying} Expiry: "
+            f"{expiry}"
+        )
+
+        print(
+            f"{underlying} Observation Universe: "
+            f"{len(universe)} contracts"
+        )
+
+        metadata[underlying] = {
+            "Status": (
+                "READY"
+                if universe
+                else "UNIVERSE_UNAVAILABLE"
+            ),
+            "Exchange": exchange,
+            "Spot": spot,
+            "Expiry": expiry,
+            "Universe Count": len(universe),
+        }
+
+        combined.extend(
+            universe
+        )
+
+    # NIFTY is the required primary observation universe.
+    # SENSEX alone must never substitute for NIFTY downstream.
+    if metadata.get("NIFTY", {}).get("Universe Count", 0) <= 0:
+        return [], metadata
+
+    return combined, metadata
+
+
+def _quote_initial_data_multi(
+    kite,
+    universe,
+):
+    """Fetch initial LTP/quote data using each contract's exchange."""
+
+    keys = [
+        f"{item['Exchange']}:{item['tradingsymbol']}"
+        for item in universe
+    ]
+
+    if not keys:
+        return {}
+
+    return kite.ltp(
+        keys
+    )
+
+
+def _ltp_batch_multi(
+    kite,
+    universe,
+):
+    """Fetch current LTPs using each contract's exchange."""
+
+    keys = [
+        f"{item['Exchange']}:{item['tradingsymbol']}"
+        for item in universe
+    ]
+
+    if not keys:
+        return {}
+
+    data = kite.ltp(
+        keys
+    )
+
+    return {
+        key: item.get("last_price")
+        for key, item in data.items()
+        if item.get("last_price") is not None
+    }
+
+
 def _build_observation_result(instrument, quote_item, baseline):
     """
     Build one observation record.
@@ -99,18 +449,36 @@ def _build_observation_result(instrument, quote_item, baseline):
     baseline_price = None
 
     if isinstance(baseline, dict):
-        contracts = baseline.get(
-            "Contracts",
-            baseline.get("Results", [])
-        )
+        contracts = baseline.get("Baseline")
+
+        if not isinstance(contracts, list):
+            contracts = baseline.get("Contracts")
+
+        if not isinstance(contracts, list):
+            contracts = baseline.get("Results", [])
+
+        if not isinstance(contracts, list):
+            contracts = []
 
         for item in contracts:
+            if not isinstance(item, dict):
+                continue
+
             if item.get("Trading Symbol") == symbol:
                 baseline_price = item.get("9:15 Price")
                 break
 
     result = {
         "Trading Symbol": symbol,
+        "Instrument Token": instrument.get("instrument_token"),
+        "Underlying": instrument.get(
+            "Underlying",
+            "NIFTY",
+        ),
+        "Exchange": instrument.get(
+            "Exchange",
+            "NFO",
+        ),
         "Option Type": instrument.get("instrument_type"),
         "Strike": instrument.get("strike"),
         "Expiry": str(instrument.get("expiry")),
@@ -173,6 +541,106 @@ def _classify_observation(
     return "STABLE"
 
 
+def _get_session_movers(
+    analysis: Dict[str, Dict[str, Any]],
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Return positive full-session movers with genuine 09:15 prices."""
+
+    if not isinstance(analysis, dict):
+        return []
+
+    try:
+        limit = max(0, int(limit))
+    except (TypeError, ValueError):
+        limit = 10
+
+    ranked = []
+
+    for symbol, movement in analysis.items():
+        if not isinstance(movement, dict):
+            continue
+
+        session_pct = movement.get("Movement Since 9:15 %")
+        baseline_price = movement.get("9:15 Price")
+        latest_price = movement.get("Latest Price")
+
+        values = (session_pct, baseline_price, latest_price)
+
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            for value in values
+        ):
+            continue
+
+        if not all(math.isfinite(float(value)) for value in values):
+            continue
+
+        if session_pct <= 0 or baseline_price <= 0 or latest_price <= 0:
+            continue
+
+        record = dict(movement)
+        record["Trading Symbol"] = (
+            movement.get("Trading Symbol") or symbol
+        )
+
+        ranked.append((float(session_pct), symbol, record))
+
+    ranked.sort(
+        key=lambda item: (-item[0], item[1])
+    )
+
+    return [
+        item[2]
+        for item in ranked[:limit]
+    ]
+
+
+def _print_session_movers(
+    analysis: Dict[str, Dict[str, Any]],
+    limit: int = 10,
+) -> None:
+    """Print the strongest positive moves from the genuine 09:15 baseline."""
+
+    movers = _get_session_movers(analysis, limit=limit)
+
+    print()
+    print("SESSION MOVERS (GAIN SINCE 09:15)")
+    print("-" * 110)
+
+    if not movers:
+        print("No positive full-session movers with genuine 09:15 baselines.")
+        return
+
+    for movement in movers:
+        symbol = movement.get("Trading Symbol", "UNKNOWN")
+        underlying = movement.get("Underlying", "UNKNOWN")
+        exchange = movement.get("Exchange", "UNKNOWN")
+
+        recent = movement.get("Recent Movement %")
+        if (
+            isinstance(recent, (int, float))
+            and not isinstance(recent, bool)
+            and math.isfinite(float(recent))
+        ):
+            recent_text = f"{float(recent):+.2f}%"
+        else:
+            recent_text = "N/A"
+
+        state = movement.get("Movement State", "UNKNOWN")
+
+        print(
+            f"{symbol} | "
+            f"{underlying}/{exchange} | "
+            f"09:15 {movement['9:15 Price']:.2f} | "
+            f"Current {movement['Latest Price']:.2f} | "
+            f"Session {movement['Movement Since 9:15 %']:+.2f}% | "
+            f"Recent {recent_text} | "
+            f"{state}"
+        )
+
+
 def _print_top_movers(
     analysis: Dict[str, Dict[str, Any]],
     limit: int = 10,
@@ -203,7 +671,7 @@ def _print_top_movers(
     )
 
     print()
-    print("TOP RECENT MOVERS")
+    print("ACTIVE MOMENTUM (RECENT MOVEMENT)")
     print("-" * 90)
 
     if not ranked:
@@ -326,49 +794,65 @@ def run_persistent_observer(
     print("Paper Trade: False")
 
     # ---------------------------------------------------------
-    # Prepare universe once
+    # Prepare combined NIFTY + SENSEX universe once
     # ---------------------------------------------------------
 
-    print()
-    print("Loading NFO instruments...")
-
-    instruments = kite.instruments("NFO")
-
-    print(
-        f"NFO instruments loaded: "
-        f"{len(instruments)}"
+    universe, index_metadata = (
+        _build_multi_index_universe(
+            kite,
+            strikes_each_side,
+        )
     )
 
-    nifty_spot = _get_nifty_spot(kite)
+    nifty_metadata = index_metadata.get(
+        "NIFTY",
+        {},
+    )
 
-    if nifty_spot is None:
+    sensex_metadata = index_metadata.get(
+        "SENSEX",
+        {},
+    )
 
-        return {
-            "Status": "NIFTY_SPOT_UNAVAILABLE",
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
+    nifty_spot = nifty_metadata.get(
+        "Spot"
+    )
 
-    expiry, universe = _build_universe(
-        instruments,
-        nifty_spot,
-        strikes_each_side,
+    nifty_expiry = nifty_metadata.get(
+        "Expiry"
+    )
+
+    sensex_spot = sensex_metadata.get(
+        "Spot"
+    )
+
+    sensex_expiry = sensex_metadata.get(
+        "Expiry"
     )
 
     if not universe:
 
         return {
             "Status": "OPTION_UNIVERSE_UNAVAILABLE",
-            "NIFTY Spot": nifty_spot,
+            "Index Metadata": index_metadata,
             "Live Order": LIVE_ORDER,
             "Paper Trade": PAPER_TRADE,
         }
 
-    print(f"NIFTY Spot: {nifty_spot}")
-    print(f"Expiry: {expiry}")
+    print()
     print(
-        f"Observation Universe: "
+        "COMBINED OBSERVATION UNIVERSE: "
         f"{len(universe)} contracts"
+    )
+
+    print(
+        f"NIFTY contracts: "
+        f"{nifty_metadata.get('Universe Count', 0)}"
+    )
+
+    print(
+        f"SENSEX contracts: "
+        f"{sensex_metadata.get('Universe Count', 0)}"
     )
 
     # ---------------------------------------------------------
@@ -391,7 +875,7 @@ def run_persistent_observer(
     print()
     print("Getting initial option snapshot...")
 
-    initial_quote = _quote_initial_data(
+    initial_quote = _quote_initial_data_multi(
         kite,
         universe,
     )
@@ -424,7 +908,7 @@ def run_persistent_observer(
     for instrument in universe:
 
         key = (
-            f"NFO:"
+            f"{instrument['Exchange']}:"
             f"{instrument['tradingsymbol']}"
         )
 
@@ -481,7 +965,7 @@ def run_persistent_observer(
 
         try:
 
-            prices = _ltp_batch(
+            prices = _ltp_batch_multi(
                 kite,
                 universe,
             )
@@ -519,7 +1003,10 @@ def run_persistent_observer(
             if not symbol:
                 continue
 
-            key = f"NFO:{symbol}"
+            key = (
+                f"{instrument.get('Exchange', 'NFO')}:"
+                f"{symbol}"
+            )
 
             latest_price = prices.get(key)
 
@@ -529,6 +1016,15 @@ def run_persistent_observer(
             current_results.append(
                 {
                     "Trading Symbol": symbol,
+                    "Instrument Token": instrument.get("instrument_token"),
+                    "Underlying": instrument.get(
+                        "Underlying",
+                        "NIFTY",
+                    ),
+                    "Exchange": instrument.get(
+                        "Exchange",
+                        "NFO",
+                    ),
                     "Option Type": instrument.get(
                         "instrument_type"
                     ),
@@ -597,6 +1093,7 @@ def run_persistent_observer(
                     "Observations Recorded",
                     0,
                 ),
+                "Session Movers": _get_session_movers(analysis),
                 "Analysis": analysis,
             }
         )
@@ -613,6 +1110,10 @@ def run_persistent_observer(
         )
 
         _print_active_movement(
+            analysis
+        )
+
+        _print_session_movers(
             analysis
         )
 
@@ -665,6 +1166,10 @@ def run_persistent_observer(
         final_analysis
     )
 
+    _print_session_movers(
+        final_analysis
+    )
+
     _print_top_movers(
         final_analysis
     )
@@ -672,13 +1177,27 @@ def run_persistent_observer(
     return {
         "Status": "PERSISTENT_OBSERVER_COMPLETE",
         "NIFTY Spot": nifty_spot,
-        "Expiry": expiry,
+        "NIFTY Expiry": nifty_expiry,
+        "SENSEX Spot": sensex_spot,
+        "SENSEX Expiry": sensex_expiry,
+        "Index Metadata": index_metadata,
         "Universe Count": len(universe),
+        "Universe By Underlying": {
+            "NIFTY": nifty_metadata.get(
+                "Universe Count",
+                0,
+            ),
+            "SENSEX": sensex_metadata.get(
+                "Universe Count",
+                0,
+            ),
+        },
         "Observation Count": max_observations,
         "Interval Seconds": interval_seconds,
         "Store Summary": store_summary,
         "Observation History": observation_history,
         "Observation Store": store,
+        "Session Movers": _get_session_movers(final_analysis),
         "Final Analysis": final_analysis,
         "Candidate Lifecycle": lifecycle_store,
         "Recovery Journey": get_recovery_journey_summary(

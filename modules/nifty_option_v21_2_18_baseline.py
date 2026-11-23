@@ -33,42 +33,60 @@ BASELINE_CAPTURE_START = time(9, 15, 0)
 BASELINE_CAPTURE_END = time(9, 16, 0)
 
 
-def _get_nifty_spot(kite, diagnostic=None) -> Optional[float]:
-    """Get current NIFTY spot price and optionally record lookup failures."""
-
+def _get_index_spot(kite, spot_key, diagnostic=None) -> Optional[float]:
+    """Get one index spot quote and optionally record lookup failures."""
     try:
-        data = kite.ltp("NSE:NIFTY 50")
-        item = data.get("NSE:NIFTY 50", {})
+        data = kite.ltp(spot_key)
+        item = data.get(spot_key, {})
 
         if item.get("last_price") is not None:
-            return float(item["last_price"])
+            price = float(item["last_price"])
+            if math.isfinite(price) and price > 0:
+                return price
 
         if isinstance(diagnostic, dict):
             diagnostic["Reason"] = (
-                "NIFTY spot response did not contain a last_price."
+                f"{spot_key} response did not contain a valid last_price."
             )
 
     except Exception as exc:
         if isinstance(diagnostic, dict):
-            diagnostic["Reason"] = (
-                f"{type(exc).__name__}: {exc}"
-            )
+            diagnostic["Reason"] = f"{type(exc).__name__}: {exc}"
 
     return None
 
 
-def _get_current_expiry(
-    instruments: List[Dict[str, Any]]
-):
-    """Return the nearest available NIFTY option expiry."""
+def _get_nifty_spot(kite, diagnostic=None) -> Optional[float]:
+    return _get_index_spot(
+        kite,
+        "NSE:NIFTY 50",
+        diagnostic=diagnostic,
+    )
 
+
+def _get_sensex_spot(kite, diagnostic=None) -> Optional[float]:
+    return _get_index_spot(
+        kite,
+        "BSE:SENSEX",
+        diagnostic=diagnostic,
+    )
+
+
+def _get_current_expiry(
+    instruments: List[Dict[str, Any]],
+    underlying: str = "NIFTY",
+    exchange: str = "NFO",
+):
+    """Return the nearest available expiry for the requested index."""
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
     expiries = sorted(
         {
             item.get("expiry")
             for item in instruments
-            if item.get("name") == "NIFTY"
+            if isinstance(item, dict)
+            and item.get("name") == underlying
+            and item.get("exchange", exchange) == exchange
             and item.get("instrument_type") in ("CE", "PE")
             and item.get("expiry") is not None
             and item.get("expiry") >= today
@@ -82,12 +100,15 @@ def _build_option_universe(
     instruments: List[Dict[str, Any]],
     nifty_spot: float,
     strikes_each_side: int = 10,
+    underlying: str = "NIFTY",
+    exchange: str = "NFO",
 ):
-    """
-    Build the same nearby-strike universe used by V21.2.18.
-    """
-
-    expiry = _get_current_expiry(instruments)
+    """Build a nearby-strike option universe for either supported index."""
+    expiry = _get_current_expiry(
+        instruments,
+        underlying=underlying,
+        exchange=exchange,
+    )
 
     if expiry is None:
         return None, []
@@ -95,7 +116,9 @@ def _build_option_universe(
     option_rows = [
         item
         for item in instruments
-        if item.get("name") == "NIFTY"
+        if isinstance(item, dict)
+        and item.get("name") == underlying
+        and item.get("exchange", exchange) == exchange
         and item.get("expiry") == expiry
         and item.get("instrument_type") in ("CE", "PE")
     ]
@@ -116,25 +139,19 @@ def _build_option_universe(
         key=lambda i: abs(strikes[i] - nifty_spot),
     )
 
-    low = max(
-        0,
-        atm_index - strikes_each_side,
-    )
-
+    low = max(0, atm_index - strikes_each_side)
     high = min(
         len(strikes),
         atm_index + strikes_each_side + 1,
     )
 
-    selected_strikes = set(
-        strikes[low:high]
-    )
+    selected_strikes = set(strikes[low:high])
 
     universe = [
         item
         for item in option_rows
-        if float(item.get("strike", 0))
-        in selected_strikes
+        if float(item.get("strike", 0)) in selected_strikes
+        and item.get("tradingsymbol")
     ]
 
     universe.sort(
@@ -170,12 +187,12 @@ def capture_915_baseline(
     instruments=None,
 ) -> Dict[str, Any]:
     """
-    Capture the current option prices as the genuine 9:15 baseline.
+    Capture genuine 09:15 option prices for NIFTY/NFO and SENSEX/BFO.
 
-    Capture is permitted only during the controlled 09:15:00-09:16:00
-    market-open window.
+    NIFTY remains the required baseline. SENSEX is captured independently;
+    an unavailable BFO universe or quote set does not invalidate valid NIFTY
+    records. No synthetic opening prices are created.
     """
-
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
 
     if not (
@@ -195,7 +212,8 @@ def capture_915_baseline(
             "Paper Trade": False,
         }
 
-
+    # NIFTY/NFO remains the required baseline and retains the existing
+    # optional pre-market instrument-data handoff.
     if instruments is None:
         try:
             instruments = kite.instruments("NFO")
@@ -218,15 +236,15 @@ def capture_915_baseline(
             "Paper Trade": False,
         }
 
-    spot_diagnostic = {}
-    nifty_spot = _get_nifty_spot(kite, diagnostic=spot_diagnostic)
+    nifty_spot_diagnostic = {}
+    nifty_spot = _get_nifty_spot(
+        kite,
+        diagnostic=nifty_spot_diagnostic,
+    )
 
-    # Allow one bounded retry after a failed spot lookup, but only when
-    # enough time remains for the request before the protected window ends.
+    # Preserve the existing single bounded retry for NIFTY spot.
     if nifty_spot is None:
         retry_at = datetime.now(ZoneInfo("Asia/Kolkata"))
-        # Calculate from the real timestamp's clock fields. This also
-        # works with the datetime.now() mocks used by offline tests.
         deadline_seconds = (
             BASELINE_CAPTURE_END.hour * 3600
             + BASELINE_CAPTURE_END.minute * 60
@@ -240,7 +258,6 @@ def capture_915_baseline(
         )
         seconds_remaining = deadline_seconds - current_seconds
 
-        # Reserve time for the retry and a subsequent option-quote request.
         if seconds_remaining >= 16:
             retry_diagnostic = {}
             nifty_spot = _get_nifty_spot(
@@ -248,10 +265,10 @@ def capture_915_baseline(
                 diagnostic=retry_diagnostic,
             )
             if nifty_spot is None:
-                spot_diagnostic.update(retry_diagnostic)
+                nifty_spot_diagnostic.update(retry_diagnostic)
         else:
-            spot_diagnostic["Reason"] = (
-                f"{spot_diagnostic.get('Reason', 'NIFTY spot lookup failed')} "
+            nifty_spot_diagnostic["Reason"] = (
+                f"{nifty_spot_diagnostic.get('Reason', 'NIFTY spot lookup failed')} "
                 "Retry skipped because fewer than 16 seconds remain in "
                 "the protected capture window."
             )
@@ -259,49 +276,141 @@ def capture_915_baseline(
     if nifty_spot is None:
         return {
             "Status": "NIFTY_SPOT_UNAVAILABLE",
-            "Reason": spot_diagnostic.get(
-                "Reason", "NIFTY spot lookup returned no usable price."
+            "Reason": nifty_spot_diagnostic.get(
+                "Reason",
+                "NIFTY spot lookup returned no usable price.",
             ),
             "Live Order": False,
             "Paper Trade": False,
         }
 
-    expiry, universe = _build_option_universe(
+    nifty_expiry, nifty_universe = _build_option_universe(
         instruments,
         nifty_spot,
         strikes_each_side,
+        underlying="NIFTY",
+        exchange="NFO",
     )
 
-
-    if not universe:
+    if not nifty_universe:
         return {
             "Status": "OPTION_UNIVERSE_UNAVAILABLE",
             "NIFTY Spot": nifty_spot,
-            "Expiry": expiry,
+            "Expiry": nifty_expiry,
             "Live Order": False,
             "Paper Trade": False,
         }
 
-    symbols = [
+    # SENSEX/BFO is an independent optional capture.
+    sensex_instruments = None
+    sensex_spot = None
+    sensex_expiry = None
+    sensex_universe = []
+    sensex_reason = None
+
+    try:
+        sensex_instruments = kite.instruments("BFO")
+    except Exception as exc:
+        sensex_reason = (
+            "BFO instrument retrieval failed: "
+            f"{type(exc).__name__}"
+        )
+
+    if isinstance(sensex_instruments, list) and sensex_instruments:
+        sensex_spot_diagnostic = {}
+        sensex_spot = _get_sensex_spot(
+            kite,
+            diagnostic=sensex_spot_diagnostic,
+        )
+
+        if sensex_spot is None:
+            sensex_reason = sensex_spot_diagnostic.get(
+                "Reason",
+                "SENSEX spot unavailable.",
+            )
+        else:
+            sensex_expiry, sensex_universe = _build_option_universe(
+                sensex_instruments,
+                sensex_spot,
+                strikes_each_side,
+                underlying="SENSEX",
+                exchange="BFO",
+            )
+
+            if not sensex_universe:
+                sensex_reason = (
+                    "No valid SENSEX/BFO option universe was found."
+                )
+    elif sensex_reason is None:
+        sensex_reason = (
+            "BFO instrument metadata is missing or invalid."
+        )
+
+    nifty_symbols = [
         f"NFO:{item['tradingsymbol']}"
-        for item in universe
+        for item in nifty_universe
+        if item.get("tradingsymbol")
+    ]
+    sensex_symbols = [
+        f"BFO:{item['tradingsymbol']}"
+        for item in sensex_universe
         if item.get("tradingsymbol")
     ]
 
-    try:
-        quote_data = kite.quote(symbols)
-    except Exception as exc:
+    if not nifty_symbols:
         return {
-            "Status": "BASELINE_OPTION_QUOTES_UNAVAILABLE",
-            "Reason": f"Failed to retrieve option quotes: {type(exc).__name__}",
+            "Status": "OPTION_UNIVERSE_UNAVAILABLE",
+            "NIFTY Spot": nifty_spot,
+            "Expiry": nifty_expiry,
+            "Reason": "NIFTY universe contains no quoteable symbols.",
             "Live Order": False,
             "Paper Trade": False,
         }
 
+    quote_symbols = nifty_symbols + sensex_symbols
+    quote_fallback_used = False
+
+    try:
+        quote_data = kite.quote(quote_symbols)
+        if not isinstance(quote_data, dict):
+            quote_data = {}
+    except Exception as combined_error:
+        # A failed combined request must not discard a separately valid
+        # NIFTY baseline merely because the optional BFO request failed.
+        if not sensex_symbols:
+            return {
+                "Status": "BASELINE_OPTION_QUOTES_UNAVAILABLE",
+                "Reason": (
+                    "Failed to retrieve NFO option quotes: "
+                    f"{type(combined_error).__name__}"
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        quote_fallback_used = True
+        sensex_reason = (
+            "Combined quote request failed; SENSEX quotes not accepted: "
+            f"{type(combined_error).__name__}"
+        )
+
+        try:
+            quote_data = kite.quote(nifty_symbols)
+            if not isinstance(quote_data, dict):
+                quote_data = {}
+        except Exception as nifty_quote_error:
+            return {
+                "Status": "BASELINE_OPTION_QUOTES_UNAVAILABLE",
+                "Reason": (
+                    "NIFTY-only fallback quote request failed: "
+                    f"{type(nifty_quote_error).__name__}"
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
     captured_at = datetime.now(ZoneInfo("Asia/Kolkata"))
 
-    # Reject a quote response that finishes outside the protected window.
-    # Never label a late snapshot as a genuine 09:15 baseline.
     if not (
         BASELINE_CAPTURE_START
         <= captured_at.time()
@@ -319,73 +428,166 @@ def capture_915_baseline(
             "Paper Trade": False,
         }
 
+    captured_text = captured_at.isoformat(timespec="seconds")
     baseline = []
+    nifty_baseline_count = 0
+    sensex_baseline_count = 0
 
-    for instrument in universe:
+    def collect_records(universe, exchange, underlying, spot):
+        records = []
 
-        symbol = instrument.get("tradingsymbol")
+        for instrument in universe:
+            symbol = instrument.get("tradingsymbol")
+            if not symbol:
+                continue
 
-        if not symbol:
-            continue
+            quote_item = quote_data.get(f"{exchange}:{symbol}")
+            if not isinstance(quote_item, dict):
+                continue
 
-        quote_item = quote_data.get(
-            f"NFO:{symbol}"
-        )
+            current_price = quote_item.get("last_price")
 
-        if not quote_item:
-            continue
+            if (
+                isinstance(current_price, bool)
+                or not isinstance(current_price, (int, float))
+                or not math.isfinite(current_price)
+                or current_price <= 0
+            ):
+                continue
 
-        current_price = quote_item.get("last_price")
+            previous_close = _get_previous_close(quote_item)
+            if previous_close is not None and (
+                not math.isfinite(previous_close)
+                or previous_close <= 0
+            ):
+                previous_close = None
 
-        # Reject invalid prices instead of storing misleading baseline data.
-        if (
-            isinstance(current_price, bool)
-            or not isinstance(current_price, (int, float))
-            or not math.isfinite(current_price)
-            or current_price <= 0
-        ):
-            continue
-
-        previous_close = _get_previous_close(quote_item)
-        if previous_close is not None and (
-            not math.isfinite(previous_close) or previous_close <= 0
-        ):
-            previous_close = None
-
-        baseline.append(
-            {
+            record = {
                 "Trading Symbol": symbol,
-                "Option Type": instrument.get(
-                    "instrument_type"
-                ),
-                "Strike": float(
-                    instrument.get("strike", 0)
-                ),
-                "Expiry": instrument.get(
-                    "expiry"
-                ),
+                "Underlying": underlying,
+                "Exchange": exchange,
+                "Instrument Token": instrument.get("instrument_token"),
+                "Option Type": instrument.get("instrument_type"),
+                "Strike": float(instrument.get("strike", 0)),
+                "Expiry": instrument.get("expiry"),
                 "Baseline Time": BASELINE_TIME,
-                "Captured At": captured_at.isoformat(
-                    timespec="seconds"
-                ),
-                "9:15 Price": float(
-                    current_price
-                ),
+                "Captured At": captured_text,
+                "9:15 Price": float(current_price),
                 "Previous Close": previous_close,
             }
+
+            if underlying == "NIFTY":
+                record["NIFTY Spot"] = spot
+            else:
+                record["SENSEX Spot"] = spot
+
+            records.append(record)
+
+        return records
+
+    nifty_records = collect_records(
+        nifty_universe,
+        "NFO",
+        "NIFTY",
+        nifty_spot,
+    )
+    baseline.extend(nifty_records)
+    nifty_baseline_count = len(nifty_records)
+
+    if sensex_universe and not quote_fallback_used:
+        sensex_records = collect_records(
+            sensex_universe,
+            "BFO",
+            "SENSEX",
+            sensex_spot,
+        )
+        baseline.extend(sensex_records)
+        sensex_baseline_count = len(sensex_records)
+
+        if not sensex_records:
+            sensex_reason = (
+                "No valid SENSEX/BFO option quotes were returned."
+            )
+
+    elif sensex_symbols and quote_fallback_used:
+        sensex_reason = sensex_reason or (
+            "SENSEX quotes were not included in the accepted fallback."
         )
 
-    # A capture with no valid option records is not a successful baseline.
-    if not baseline:
+    nifty_coverage = {
+        "Underlying": "NIFTY",
+        "Exchange": "NFO",
+        "Status": (
+            "CAPTURED"
+            if len(nifty_universe) > 0
+            and nifty_baseline_count == len(nifty_universe)
+            else "PARTIAL"
+            if nifty_baseline_count > 0
+            else "INCOMPLETE"
+        ),
+        "Spot": nifty_spot,
+        "Expiry": nifty_expiry,
+        "Universe Count": len(nifty_universe),
+        "Baseline Count": nifty_baseline_count,
+    }
+
+    sensex_coverage = {
+        "Underlying": "SENSEX",
+        "Exchange": "BFO",
+        "Status": (
+            "CAPTURED"
+            if len(sensex_universe) > 0
+            and sensex_baseline_count == len(sensex_universe)
+            else "PARTIAL"
+            if sensex_baseline_count > 0
+            else "INCOMPLETE"
+        ),
+        "Spot": sensex_spot,
+        "Expiry": sensex_expiry,
+        "Universe Count": len(sensex_universe),
+        "Baseline Count": sensex_baseline_count,
+    }
+
+    if nifty_coverage["Status"] != "CAPTURED":
+        nifty_coverage["Reason"] = (
+            f"Captured {nifty_baseline_count} of "
+            f"{len(nifty_universe)} NIFTY contracts."
+        )
+
+    if sensex_coverage["Status"] != "CAPTURED":
+        sensex_coverage["Reason"] = (
+            sensex_reason
+            or (
+                f"Captured {sensex_baseline_count} of "
+                f"{len(sensex_universe)} SENSEX contracts."
+            )
+        )
+
+    index_coverage = {
+        "NIFTY": nifty_coverage,
+        "SENSEX": sensex_coverage,
+    }
+
+    # NIFTY remains required for a successful baseline save.
+    if not nifty_baseline_count:
         return {
             "Status": "BASELINE_CAPTURE_INCOMPLETE",
             "Baseline Time": BASELINE_TIME,
-            "Captured At": captured_at.isoformat(timespec="seconds"),
-            "Reason": "No valid option quote records were collected.",
+            "Captured At": captured_text,
+            "Reason": (
+                "No valid NIFTY/NFO option quote records were collected."
+            ),
             "NIFTY Spot": nifty_spot,
-            "Expiry": expiry,
-            "Universe Count": len(universe),
-            "Baseline Count": 0,
+            "SENSEX Spot": sensex_spot,
+            "Expiry": nifty_expiry,
+            "NIFTY Expiry": nifty_expiry,
+            "SENSEX Expiry": sensex_expiry,
+            "Universe Count": len(nifty_universe),
+            "Baseline Count": len(baseline),
+            "NIFTY Baseline Count": nifty_baseline_count,
+            "SENSEX Baseline Count": sensex_baseline_count,
+            "Index Coverage": index_coverage,
+            "Baseline": baseline,
             "Live Order": False,
             "Paper Trade": False,
         }
@@ -394,13 +596,25 @@ def capture_915_baseline(
         "Status": "BASELINE_CAPTURE_COMPLETE",
         "Baseline Type": "GENUINE_915",
         "Baseline Time": BASELINE_TIME,
-        "Captured At": captured_at.isoformat(
-            timespec="seconds"
-        ),
+        "Captured At": captured_text,
         "NIFTY Spot": nifty_spot,
-        "Expiry": expiry,
-        "Universe Count": len(universe),
+        "SENSEX Spot": sensex_spot,
+        "Expiry": nifty_expiry,
+        "NIFTY Expiry": nifty_expiry,
+        "SENSEX Expiry": sensex_expiry,
+        # Preserve the legacy Universe Count as NIFTY-only.
+        "Universe Count": len(nifty_universe),
+        "NIFTY Universe Count": len(nifty_universe),
+        "SENSEX Universe Count": len(sensex_universe),
+        "Total Universe Count": (
+            len(nifty_universe) + len(sensex_universe)
+        ),
         "Baseline Count": len(baseline),
+        "NIFTY Baseline Count": nifty_baseline_count,
+        "SENSEX Baseline Count": sensex_baseline_count,
+        "NIFTY Capture Status": nifty_coverage["Status"],
+        "SENSEX Capture Status": sensex_coverage["Status"],
+        "Index Coverage": index_coverage,
         "Baseline": baseline,
         "Live Order": False,
         "Paper Trade": False,

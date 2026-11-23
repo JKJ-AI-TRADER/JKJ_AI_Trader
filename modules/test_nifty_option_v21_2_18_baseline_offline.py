@@ -23,8 +23,18 @@ def fake_instrument():
 class BaselineCaptureOfflineTests(unittest.TestCase):
     def make_kite(self):
         kite = MagicMock()
-        kite.instruments.return_value = [fake_instrument()]
-        kite.ltp.return_value = {"NSE:NIFTY 50": {"last_price": 23000.0}}
+
+        def instruments_for(exchange):
+            if exchange == "NFO":
+                return [fake_instrument()]
+            if exchange == "BFO":
+                return []
+            raise AssertionError(f"Unexpected exchange: {exchange}")
+
+        kite.instruments.side_effect = instruments_for
+        kite.ltp.return_value = {
+            "NSE:NIFTY 50": {"last_price": 23000.0}
+        }
         kite.quote.return_value = {
             "NFO:NIFTYTEST": {
                 "last_price": 100.0,
@@ -232,11 +242,281 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
             )
 
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
-        kite.instruments.assert_not_called()
+        # Supplied NFO data avoids a duplicate NFO download.
+        # The independent BFO lookup is still attempted.
+        kite.instruments.assert_called_once_with("BFO")
         kite.ltp.assert_called_once_with("NSE:NIFTY 50")
         kite.quote.assert_called_once()
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
+
+    def test_capture_includes_nifty_and_sensex_records(self):
+        kite = self.make_kite()
+        sensex_instrument = {
+            "name": "SENSEX",
+            "exchange": "BFO",
+            "instrument_type": "PE",
+            "expiry": datetime(2026, 10, 27).date(),
+            "strike": 82100.0,
+            "tradingsymbol": "SENSEXTEST",
+            "instrument_token": 98765,
+        }
+
+        def instruments_for(exchange):
+            if exchange == "NFO":
+                return [fake_instrument()]
+            if exchange == "BFO":
+                return [sensex_instrument]
+            raise AssertionError(f"Unexpected exchange: {exchange}")
+
+        kite.instruments.side_effect = instruments_for
+        kite.ltp.side_effect = [
+            {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"BSE:SENSEX": {"last_price": 82100.0}},
+        ]
+        kite.quote.return_value = {
+            "NFO:NIFTYTEST": {
+                "last_price": 100.0,
+                "ohlc": {"close": 98.0},
+            },
+            "BFO:SENSEXTEST": {
+                "last_price": 200.0,
+                "ohlc": {"close": 190.0},
+            },
+        }
+
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite, strikes_each_side=0)
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["NIFTY Baseline Count"], 1)
+        self.assertEqual(result["SENSEX Baseline Count"], 1)
+        self.assertEqual(result["Baseline Count"], 2)
+        self.assertEqual(result["SENSEX Capture Status"], "CAPTURED")
+
+        records = {
+            item["Trading Symbol"]: item
+            for item in result["Baseline"]
+        }
+
+        self.assertEqual(records["NIFTYTEST"]["Underlying"], "NIFTY")
+        self.assertEqual(records["NIFTYTEST"]["Exchange"], "NFO")
+        self.assertEqual(records["SENSEXTEST"]["Underlying"], "SENSEX")
+        self.assertEqual(records["SENSEXTEST"]["Exchange"], "BFO")
+        self.assertEqual(records["SENSEXTEST"]["9:15 Price"], 200.0)
+
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_bfo_instrument_failure_keeps_nifty_baseline(self):
+        kite = self.make_kite()
+
+        def instruments_for(exchange):
+            if exchange == "NFO":
+                return [fake_instrument()]
+            if exchange == "BFO":
+                raise TimeoutError("simulated BFO timeout")
+            raise AssertionError(f"Unexpected exchange: {exchange}")
+
+        kite.instruments.side_effect = instruments_for
+
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite, strikes_each_side=0)
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["NIFTY Baseline Count"], 1)
+        self.assertEqual(result["SENSEX Baseline Count"], 0)
+        self.assertEqual(result["SENSEX Capture Status"], "INCOMPLETE")
+        self.assertIn(
+            "TimeoutError",
+            result["Index Coverage"]["SENSEX"]["Reason"],
+        )
+        self.assertEqual(
+            result["Baseline"][0]["Exchange"],
+            "NFO",
+        )
+
+    def test_missing_sensex_quotes_keeps_nifty_baseline(self):
+        kite = self.make_kite()
+        sensex_instrument = {
+            "name": "SENSEX",
+            "exchange": "BFO",
+            "instrument_type": "PE",
+            "expiry": datetime(2026, 10, 27).date(),
+            "strike": 82100.0,
+            "tradingsymbol": "SENSEXTEST",
+            "instrument_token": 98765,
+        }
+
+        def instruments_for(exchange):
+            if exchange == "NFO":
+                return [fake_instrument()]
+            if exchange == "BFO":
+                return [sensex_instrument]
+            raise AssertionError(f"Unexpected exchange: {exchange}")
+
+        kite.instruments.side_effect = instruments_for
+        kite.ltp.side_effect = [
+            {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"BSE:SENSEX": {"last_price": 82100.0}},
+        ]
+        # NIFTY quote exists, but the BFO quote is missing.
+        kite.quote.return_value = {
+            "NFO:NIFTYTEST": {
+                "last_price": 100.0,
+                "ohlc": {"close": 98.0},
+            }
+        }
+
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite, strikes_each_side=0)
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["NIFTY Baseline Count"], 1)
+        self.assertEqual(result["SENSEX Baseline Count"], 0)
+        self.assertEqual(result["SENSEX Capture Status"], "INCOMPLETE")
+        self.assertEqual(len(result["Baseline"]), 1)
+        self.assertEqual(result["Baseline"][0]["Exchange"], "NFO")
+
+    def test_partial_sensex_quotes_report_partial_coverage(self):
+        kite = self.make_kite()
+
+        sensex_instruments = [
+            {
+                "name": "SENSEX",
+                "exchange": "BFO",
+                "instrument_type": "PE",
+                "expiry": datetime(2026, 10, 27).date(),
+                "strike": 82100.0,
+                "tradingsymbol": "SENSEXTEST82100PE",
+                "instrument_token": 98765,
+            },
+            {
+                "name": "SENSEX",
+                "exchange": "BFO",
+                "instrument_type": "PE",
+                "expiry": datetime(2026, 10, 27).date(),
+                "strike": 82200.0,
+                "tradingsymbol": "SENSEXTEST82200PE",
+                "instrument_token": 98766,
+            },
+        ]
+
+        def instruments_for(exchange):
+            if exchange == "NFO":
+                return [fake_instrument()]
+            if exchange == "BFO":
+                return sensex_instruments
+            raise AssertionError(f"Unexpected exchange: {exchange}")
+
+        kite.instruments.side_effect = instruments_for
+        kite.ltp.side_effect = [
+            {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"BSE:SENSEX": {"last_price": 82100.0}},
+        ]
+        kite.quote.return_value = {
+            "NFO:NIFTYTEST": {
+                "last_price": 100.0,
+                "ohlc": {"close": 98.0},
+            },
+            "BFO:SENSEXTEST82100PE": {
+                "last_price": 200.0,
+                "ohlc": {"close": 190.0},
+            },
+        }
+
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite, strikes_each_side=1)
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["SENSEX Universe Count"], 2)
+        self.assertEqual(result["SENSEX Baseline Count"], 1)
+        self.assertEqual(result["SENSEX Capture Status"], "PARTIAL")
+        self.assertEqual(
+            result["Index Coverage"]["SENSEX"]["Status"],
+            "PARTIAL",
+        )
+        self.assertIn(
+            "Captured 1 of 2",
+            result["Index Coverage"]["SENSEX"]["Reason"],
+        )
+
+    def test_combined_quote_failure_falls_back_to_nifty_only(self):
+        kite = self.make_kite()
+        sensex_instrument = {
+            "name": "SENSEX",
+            "exchange": "BFO",
+            "instrument_type": "PE",
+            "expiry": datetime(2026, 10, 27).date(),
+            "strike": 82100.0,
+            "tradingsymbol": "SENSEXTEST",
+            "instrument_token": 98765,
+        }
+
+        def instruments_for(exchange):
+            if exchange == "NFO":
+                return [fake_instrument()]
+            if exchange == "BFO":
+                return [sensex_instrument]
+            raise AssertionError(f"Unexpected exchange: {exchange}")
+
+        kite.instruments.side_effect = instruments_for
+        kite.ltp.side_effect = [
+            {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"BSE:SENSEX": {"last_price": 82100.0}},
+        ]
+        kite.quote.side_effect = [
+            TimeoutError("simulated combined quote timeout"),
+            {
+                "NFO:NIFTYTEST": {
+                    "last_price": 100.0,
+                    "ohlc": {"close": 98.0},
+                }
+            },
+        ]
+
+        start = datetime(2026, 10, 23, 9, 15, 0, tzinfo=IST)
+
+        with patch(
+            "modules.nifty_option_v21_2_18_baseline.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = start
+            result = capture_915_baseline(kite, strikes_each_side=0)
+
+        self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
+        self.assertEqual(result["NIFTY Baseline Count"], 1)
+        self.assertEqual(result["SENSEX Baseline Count"], 0)
+        self.assertEqual(result["SENSEX Capture Status"], "INCOMPLETE")
+        self.assertEqual(kite.quote.call_count, 2)
+
+        first_quote_keys = set(kite.quote.call_args_list[0][0][0])
+        second_quote_keys = set(kite.quote.call_args_list[1][0][0])
+
+        self.assertEqual(
+            first_quote_keys,
+            {"NFO:NIFTYTEST", "BFO:SENSEXTEST"},
+        )
+        self.assertEqual(second_quote_keys, {"NFO:NIFTYTEST"})
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
