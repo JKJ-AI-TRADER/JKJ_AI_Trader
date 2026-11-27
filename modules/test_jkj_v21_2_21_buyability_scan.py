@@ -22,6 +22,10 @@ class MockKite:
 
     def instruments(self, exchange):
         self.instrument_calls.append(exchange)
+
+        if isinstance(self._instruments, dict):
+            return self._instruments.get(exchange, [])
+
         return self._instruments
 
     def quote(self, keys):
@@ -187,6 +191,240 @@ class BuyabilityScanTests(unittest.TestCase):
         self.assertFalse(result["Paper Trade Created"])
         self.assertFalse(result["Live Order"])
 
+    def test_multi_index_exchange_routing(self):
+        definitions = [
+            ("NIFTY", "NFO", "NIFTY26NOV26000CE", 201001, 26000, 100.0),
+            ("BANKNIFTY", "NFO", "BANKNIFTY26NOV56000CE", 201002, 56000, 100.0),
+            ("FINNIFTY", "NFO", "FINNIFTY26NOV27000CE", 201003, 27000, 100.0),
+            ("SENSEX", "BFO", "SENSEX26NOV85000CE", 201004, 85000, 100.0),
+        ]
+
+        candidates = []
+        risk_records = []
+        nfo_instruments = []
+        bfo_instruments = []
+        quote_configs = {}
+
+        for rank, (
+            underlying,
+            exchange,
+            symbol,
+            token,
+            strike,
+            price,
+        ) in enumerate(definitions, start=1):
+
+            candidate = {
+                "Selection Rank": rank,
+                "Trading Symbol": symbol,
+                "Underlying": underlying,
+                "Exchange": exchange,
+                "Instrument Token": token,
+                "Expiry": EXPIRY,
+                "Strike": strike,
+                "Option Type": "CE",
+            }
+            candidates.append(candidate)
+
+            risk_records.append({
+                **candidate,
+                "Status": "RISK_STOP_TARGETS_COMPLETE",
+                "Entry Price": price,
+                "Stop Price": price * 0.8,
+                "Target 1": price * 1.2,
+            })
+
+            instrument = {
+                "tradingsymbol": symbol,
+                "name": underlying,
+                "exchange": exchange,
+                "instrument_token": token,
+                "expiry": EXPIRY,
+                "strike": strike,
+                "instrument_type": "CE",
+                "lot_size": 10,
+            }
+
+            if exchange == "NFO":
+                nfo_instruments.append(instrument)
+            else:
+                bfo_instruments.append(instrument)
+
+            quote_configs[symbol] = {
+                "token": token,
+                "price": price,
+                "mode": "fresh",
+            }
+
+        d1_result = {"Qualified Candidates": candidates}
+        risk_result = {
+            "Status": "RISK_STOP_TARGETS_COMPLETE",
+            "Results": risk_records,
+        }
+
+        kite = MockKite(
+            {
+                "NFO": nfo_instruments,
+                "BFO": bfo_instruments,
+            },
+            quote_configs,
+        )
+
+        result = scan_buyability(
+            d1_result,
+            risk_result,
+            kite,
+            capital_allocation=25000,
+            max_age_seconds=15,
+        )
+
+        self.assertEqual(result["Status"], "BUYABLE_CANDIDATES_FOUND")
+        self.assertEqual(result["Candidates Considered"], 4)
+        self.assertEqual(result["Buyable Candidate Count"], 4)
+        self.assertEqual(result["Rejected Candidate Count"], 0)
+
+        self.assertEqual(
+            kite.instrument_calls,
+            ["BFO", "NFO"],
+        )
+
+        self.assertEqual(
+            set(kite.quote_calls),
+            {
+                "NFO:NIFTY26NOV26000CE",
+                "NFO:BANKNIFTY26NOV56000CE",
+                "NFO:FINNIFTY26NOV27000CE",
+                "BFO:SENSEX26NOV85000CE",
+            },
+        )
+
+        self.assertNotIn(
+            "NFO:SENSEX26NOV85000CE",
+            kite.quote_calls,
+        )
+
+        self.assertNotIn(
+            "BFO:NIFTY26NOV26000CE",
+            kite.quote_calls,
+        )
+
+        for candidate in result["Buyable Candidates"]:
+            self.assertFalse(candidate["Live Order"])
+            self.assertFalse(candidate["Paper Trade Created"])
+
+        self.assertFalse(result["Trade Executed"])
+        self.assertFalse(result["Paper Trade Created"])
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+
+    def test_multi_index_invalid_identity_is_rejected(self):
+        invalid_definitions = [
+            (
+                "SENSEX",
+                "NFO",
+                "SENSEX26NOV85000CE",
+                301001,
+                85000,
+            ),
+            (
+                "UNSUPPORTED",
+                "NFO",
+                "UNSUPPORTED26NOV100CE",
+                301002,
+                100,
+            ),
+        ]
+
+        candidates = []
+        risk_records = []
+        nfo_instruments = []
+        quote_configs = {}
+
+        for rank, (
+            underlying,
+            exchange,
+            symbol,
+            token,
+            strike,
+        ) in enumerate(invalid_definitions, start=1):
+
+            candidate = {
+                "Selection Rank": rank,
+                "Trading Symbol": symbol,
+                "Underlying": underlying,
+                "Exchange": exchange,
+                "Instrument Token": token,
+                "Expiry": EXPIRY,
+                "Strike": strike,
+                "Option Type": "CE",
+            }
+            candidates.append(candidate)
+
+            risk_records.append({
+                **candidate,
+                "Status": "RISK_STOP_TARGETS_COMPLETE",
+                "Entry Price": 100.0,
+                "Stop Price": 80.0,
+                "Target 1": 120.0,
+            })
+
+            nfo_instruments.append({
+                "tradingsymbol": symbol,
+                "name": underlying,
+                "exchange": exchange,
+                "instrument_token": token,
+                "expiry": EXPIRY,
+                "strike": strike,
+                "instrument_type": "CE",
+                "lot_size": 10,
+            })
+
+            quote_configs[symbol] = {
+                "token": token,
+                "price": 100.0,
+                "mode": "fresh",
+            }
+
+        kite = MockKite(
+            {"NFO": nfo_instruments},
+            quote_configs,
+        )
+
+        result = scan_buyability(
+            {"Qualified Candidates": candidates},
+            {
+                "Status": "RISK_STOP_TARGETS_COMPLETE",
+                "Results": risk_records,
+            },
+            kite,
+            capital_allocation=25000,
+            max_age_seconds=15,
+        )
+
+        self.assertEqual(result["Status"], "NO_BUYABLE_CANDIDATE")
+        self.assertEqual(result["Candidates Considered"], 2)
+        self.assertEqual(result["Buyable Candidate Count"], 0)
+        self.assertEqual(result["Rejected Candidate Count"], 2)
+        self.assertEqual(kite.quote_calls, [])
+        self.assertEqual(kite.instrument_calls, [])
+
+        reasons = {
+            item["Reason"]
+            for item in result["Rejected Candidates"]
+        }
+
+        self.assertTrue(
+            all(
+                "approved JKJ multi-index identity" in reason
+                for reason in reasons
+            )
+        )
+
+        self.assertFalse(result["Trade Executed"])
+        self.assertFalse(result["Paper Trade Created"])
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
     def test_missing_kite_session_is_rejected(self):
         d1, risk, _ = build_scenario()
 

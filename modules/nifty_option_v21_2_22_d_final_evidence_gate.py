@@ -20,6 +20,11 @@ import math
 from datetime import date, datetime
 from typing import Any, Dict
 
+from modules.jkj_multi_index_config import (
+    expected_exchange,
+    is_supported_underlying,
+)
+
 
 LIVE_ORDER = False
 PAPER_TRADE = False
@@ -159,8 +164,8 @@ def evaluate_final_evidence(candidate: Dict[str, Any]) -> Dict[str, Any]:
     identity_valid = (
         identity is not None
         and identity[0] == symbol
-        and identity[1] == "NIFTY"
-        and identity[2] == "NFO"
+        and is_supported_underlying(identity[1])
+        and identity[2] == expected_exchange(identity[1])
     )
     lifecycle = candidate.get("Lifecycle State")
     qualification = candidate.get("Qualification")

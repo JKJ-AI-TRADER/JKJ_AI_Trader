@@ -63,6 +63,13 @@ from modules.nifty_option_v21_2_19_recovery_journey import (
     get_recovery_journey_summary,
 )
 
+from modules.jkj_multi_index_config import (
+    INDEX_CONFIG,
+    is_supported_underlying,
+    expected_exchange,
+    spot_key,
+)
+
 LIVE_ORDER = False
 PAPER_TRADE = False
 
@@ -80,16 +87,6 @@ def _timestamp() -> str:
     )
 
 
-INDEX_CONFIG = {
-    "NIFTY": {
-        "exchange": "NFO",
-        "spot_key": "NSE:NIFTY 50",
-    },
-    "SENSEX": {
-        "exchange": "BFO",
-        "spot_key": "BSE:SENSEX",
-    },
-}
 
 
 def _get_index_spot(kite, underlying: str):
@@ -277,15 +274,17 @@ def _build_multi_index_universe(
     """
     Build the combined V21.2.19 observation universe.
 
-    V21.2.19 currently supports:
-        NIFTY  -> NFO
-        SENSEX -> BFO
+    V21.2.19 supports the approved four-index universe:
+        NIFTY     -> NFO
+        BANKNIFTY -> NFO
+        FINNIFTY  -> NFO
+        SENSEX    -> BFO
     """
 
     combined = []
     metadata = {}
 
-    for underlying in ("NIFTY", "SENSEX"):
+    for underlying in INDEX_CONFIG:
 
         exchange = INDEX_CONFIG[
             underlying

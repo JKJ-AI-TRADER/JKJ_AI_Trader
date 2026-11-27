@@ -336,6 +336,80 @@ class FreshEntryQuoteTests(unittest.TestCase):
         self.assertEqual(self.risk, original)
 
 
+class MultiIndexFreshEntryQuoteTests(unittest.TestCase):
+
+    def test_routes_quotes_to_approved_exchange_for_all_indexes(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from modules.nifty_option_v21_2_21_automatic_paper_selector import (
+            validate_fresh_entry_quote,
+        )
+
+        cases = [
+            ("NIFTY", "NFO", "NIFTY10NOV26CE24000"),
+            ("BANKNIFTY", "NFO", "BANKNIFTY10NOV26CE52000"),
+            ("FINNIFTY", "NFO", "FINNIFTY10NOV26CE25000"),
+            ("SENSEX", "BFO", "SENSEX10NOV26CE84000"),
+        ]
+
+        now = datetime(
+            2026, 11, 4, 10, 0, 0,
+            tzinfo=ZoneInfo("Asia/Kolkata"),
+        )
+
+        for underlying, exchange, symbol in cases:
+            with self.subTest(
+                underlying=underlying,
+                exchange=exchange,
+            ):
+                token = 123456
+
+                risk = {
+                    "Status": "RISK_STOP_TARGETS_COMPLETE",
+                    "Trading Symbol": symbol,
+                    "Underlying": underlying,
+                    "Expiry": "2026-11-10",
+                    "Strike": 24000,
+                    "Option Type": "CE",
+                    "Entry Price": 100.0,
+                    "Stop Price": 90.0,
+                    "Target 1": 120.0,
+                }
+
+                quote = {
+                    f"{exchange}:{symbol}": {
+                        "instrument_token": token,
+                        "last_price": 105.0,
+                        "volume": 1000,
+                        "last_trade_time": (
+                            "2026-11-04T09:59:45+05:30"
+                        ),
+                    }
+                }
+
+                result = validate_fresh_entry_quote(
+                    quote_response=quote,
+                    trading_symbol=symbol,
+                    instrument_token=token,
+                    risk_contract=risk,
+                    lot_size=50,
+                    capital_allocation=25000.0,
+                    now=now,
+                )
+
+                self.assertEqual(
+                    result["Status"],
+                    "FRESH_ENTRY_QUOTE_VALIDATED",
+                )
+                self.assertEqual(result["Fresh Entry Price"], 105.0)
+                self.assertEqual(result["Quantity"], 200)
+                self.assertFalse(result["Trade Executed"])
+                self.assertFalse(result["Paper Trade Created"])
+                self.assertFalse(result["Live Order"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

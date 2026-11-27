@@ -248,7 +248,7 @@ class TestB2CandidateAndInstrumentIntegrity(unittest.TestCase):
             valid_instrument(token=67890),
         ])
         with self.assertRaises((ValueError, RuntimeError)):
-            b2._build_instrument_map(kite)
+            b2._build_instrument_map(kite, "NIFTY")
 
     def test_rejects_invalid_instrument_token(self):
         for token in (0, -1, True, 1.5, None):
@@ -257,7 +257,7 @@ class TestB2CandidateAndInstrumentIntegrity(unittest.TestCase):
                     valid_instrument(token=token)
                 ])
                 with self.assertRaises((ValueError, RuntimeError)):
-                    b2._build_instrument_map(kite)
+                    b2._build_instrument_map(kite, "NIFTY")
 
 
 class TestB2CollectorSafety(unittest.TestCase):

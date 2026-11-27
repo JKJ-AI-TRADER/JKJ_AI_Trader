@@ -24,14 +24,19 @@ def contract(symbol, underlying, exchange, token, strike, rank):
 
 
 def scenario():
-    nifty_a = contract("NIFTY_A_CE", "NIFTY", "NFO", 101, 25000, 1)
-    sensex = contract("SENSEX_A_CE", "SENSEX", "BFO", 201, 83000, 2)
-    nifty_b = contract("NIFTY_B_CE", "NIFTY", "NFO", 102, 25100, 3)
+    nifty = contract("NIFTY_A_CE", "NIFTY", "NFO", 101, 25000, 1)
+    banknifty = contract(
+        "BANKNIFTY_A_CE", "BANKNIFTY", "NFO", 301, 58000, 2
+    )
+    finnifty = contract(
+        "FINNIFTY_A_CE", "FINNIFTY", "NFO", 401, 27000, 3
+    )
+    sensex = contract("SENSEX_A_CE", "SENSEX", "BFO", 201, 83000, 4)
 
     refresh = {
         "Status": "DEVELOPING_CANDIDATE_REFRESH_V2_COMPLETE",
-        "Candidates": [nifty_a, sensex, nifty_b],
-        "Candidate Count": 3,
+        "Candidates": [nifty, banknifty, finnifty, sensex],
+        "Candidate Count": 4,
         "Live Order": False,
         "Paper Trade": False,
     }
@@ -39,9 +44,10 @@ def scenario():
     qualification = {
         "Status": "CANDIDATE_QUALIFICATION_COMPLETE",
         "Qualified Candidates": [
-            dict(nifty_a),
+            dict(nifty),
+            dict(banknifty),
+            dict(finnifty),
             dict(sensex),
-            dict(nifty_b),
         ],
         "Live Order": False,
         "Paper Trade": False,
@@ -52,97 +58,223 @@ def scenario():
 
 class NiftyEntryFilterTests(unittest.TestCase):
 
-    def test_accepts_nifty_and_excludes_sensex(self):
+    def test_accepts_all_approved_indexes(self):
         refresh, qualification = scenario()
-        result = filter_nifty_entry_candidates(refresh, qualification)
+
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
 
         self.assertEqual(result["Status"], "NIFTY_ENTRY_FILTER_COMPLETE")
-        self.assertEqual(result["Original Candidate Count"], 3)
-        self.assertEqual(result["NIFTY Candidate Count"], 2)
-        self.assertEqual(result["Excluded Other-Index Count"], 1)
+        self.assertEqual(result["Original Candidate Count"], 4)
+        self.assertEqual(result["NIFTY Candidate Count"], 4)
+        self.assertEqual(result["Excluded Other-Index Count"], 0)
         self.assertEqual(result["Rejected Candidate Count"], 0)
 
         symbols = [
             item["Trading Symbol"]
             for item in result["NIFTY Candidates"]
         ]
-        self.assertEqual(symbols, ["NIFTY_A_CE", "NIFTY_B_CE"])
+
         self.assertEqual(
-            result["Excluded Candidates"][0]["Trading Symbol"],
-            "SENSEX_A_CE",
+            symbols,
+            [
+                "NIFTY_A_CE",
+                "BANKNIFTY_A_CE",
+                "FINNIFTY_A_CE",
+                "SENSEX_A_CE",
+            ],
         )
 
     def test_preserves_order_scores_and_original_inputs(self):
         refresh, qualification = scenario()
+
         original_refresh = {
             "Candidates": [dict(item) for item in refresh["Candidates"]]
         }
 
-        result = filter_nifty_entry_candidates(refresh, qualification)
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
+
         accepted = result["NIFTY Candidates"]
 
         self.assertEqual(
             [item["Selection Rank"] for item in accepted],
-            [1, 3],
+            [1, 2, 3, 4],
         )
+
         self.assertEqual(
             [item["Ranking Score"] for item in accepted],
-            [89.0, 87.0],
+            [89.0, 88.0, 87.0, 86.0],
         )
+
         self.assertEqual(
             refresh["Candidates"],
             original_refresh["Candidates"],
         )
-        self.assertEqual(refresh["Candidate Count"], 3)
+
+        self.assertEqual(
+            refresh["Candidate Count"],
+            4,
+        )
 
     def test_rejects_seven_field_identity_mismatch(self):
         refresh, qualification = scenario()
+
         refresh["Candidates"][0]["Instrument Token"] = 999
 
-        result = filter_nifty_entry_candidates(refresh, qualification)
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
 
-        self.assertEqual(result["NIFTY Candidate Count"], 1)
+        self.assertEqual(result["NIFTY Candidate Count"], 3)
         self.assertEqual(result["Rejected Candidate Count"], 1)
+
         self.assertEqual(
-            result["NIFTY Candidates"][0]["Trading Symbol"],
-            "NIFTY_B_CE",
+            [
+                item["Trading Symbol"]
+                for item in result["NIFTY Candidates"]
+            ],
+            [
+                "BANKNIFTY_A_CE",
+                "FINNIFTY_A_CE",
+                "SENSEX_A_CE",
+            ],
         )
 
     def test_rejects_missing_identity(self):
         refresh, qualification = scenario()
+
         del refresh["Candidates"][0]["Instrument Token"]
 
-        result = filter_nifty_entry_candidates(refresh, qualification)
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
 
-        self.assertEqual(result["NIFTY Candidate Count"], 1)
+        self.assertEqual(result["NIFTY Candidate Count"], 3)
         self.assertEqual(result["Rejected Candidate Count"], 1)
+
+    def test_rejects_wrong_exchange(self):
+        refresh, qualification = scenario()
+
+        wrong_exchange = contract(
+            "FINNIFTY_WRONG_EXCHANGE",
+            "FINNIFTY",
+            "BFO",
+            501,
+            27000,
+            5,
+        )
+
+        refresh["Candidates"].append(wrong_exchange)
+        qualification["Qualified Candidates"].append(
+            dict(wrong_exchange)
+        )
+
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
+
+        self.assertEqual(result["NIFTY Candidate Count"], 4)
+        self.assertEqual(result["Excluded Other-Index Count"], 1)
+
+        excluded_symbols = [
+            item["Trading Symbol"]
+            for item in result["Excluded Candidates"]
+        ]
+
+        self.assertIn(
+            "FINNIFTY_WRONG_EXCHANGE",
+            excluded_symbols,
+        )
+
+    def test_rejects_unsupported_underlying(self):
+        refresh, qualification = scenario()
+
+        unsupported = contract(
+            "MIDCPNIFTY_A_CE",
+            "MIDCPNIFTY",
+            "NFO",
+            601,
+            13000,
+            5,
+        )
+
+        refresh["Candidates"].append(unsupported)
+        qualification["Qualified Candidates"].append(
+            dict(unsupported)
+        )
+
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
+
+        self.assertEqual(result["NIFTY Candidate Count"], 4)
+        self.assertEqual(result["Excluded Other-Index Count"], 1)
+
+        self.assertEqual(
+            result["Excluded Candidates"][0]["Underlying"],
+            "MIDCPNIFTY",
+        )
 
     def test_rejects_duplicate_qualified_identity(self):
         refresh, qualification = scenario()
+
         qualification["Qualified Candidates"].append(
             dict(qualification["Qualified Candidates"][0])
         )
 
-        result = filter_nifty_entry_candidates(refresh, qualification)
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
 
-        self.assertEqual(result["Status"], "NIFTY_ENTRY_FILTER_REJECTED")
-        self.assertEqual(result["NIFTY Candidates"], [])
+        self.assertEqual(
+            result["Status"],
+            "NIFTY_ENTRY_FILTER_REJECTED",
+        )
+
+        self.assertEqual(
+            result["NIFTY Candidates"],
+            [],
+        )
 
     def test_rejects_unsafe_input_flags(self):
         refresh, qualification = scenario()
+
         refresh["Paper Trade"] = True
 
-        result = filter_nifty_entry_candidates(refresh, qualification)
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
 
-        self.assertEqual(result["Status"], "NIFTY_ENTRY_FILTER_REJECTED")
+        self.assertEqual(
+            result["Status"],
+            "NIFTY_ENTRY_FILTER_REJECTED",
+        )
 
     def test_rejects_unsafe_qualification_flags(self):
         refresh, qualification = scenario()
+
         qualification["Live Order"] = True
 
-        result = filter_nifty_entry_candidates(refresh, qualification)
+        result = filter_nifty_entry_candidates(
+            refresh,
+            qualification,
+        )
 
-        self.assertEqual(result["Status"], "NIFTY_ENTRY_FILTER_REJECTED")
+        self.assertEqual(
+            result["Status"],
+            "NIFTY_ENTRY_FILTER_REJECTED",
+        )
 
 
 if __name__ == "__main__":

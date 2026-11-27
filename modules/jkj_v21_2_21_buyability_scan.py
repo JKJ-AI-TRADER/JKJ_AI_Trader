@@ -13,6 +13,10 @@ Safety:
 
 from typing import Any, Dict, List
 
+from modules.jkj_multi_index_config import (
+    expected_exchange,
+    is_supported_underlying,
+)
 from modules.nifty_option_contract_identity import (
     normalise_contract_identity,
 )
@@ -98,23 +102,72 @@ def scan_buyability(
     buyable: List[Dict[str, Any]] = []
     rejected: List[Dict[str, Any]] = []
 
-    try:
-        instruments = kite.instruments("NFO")
-    except Exception as exc:
-        return {
-            "Status": "BUYABILITY_SCAN_NFO_MASTER_FAILED",
-            "Reason": f"{type(exc).__name__}: {exc}",
-            "Live Order": False,
-            "Paper Trade": False,
-        }
+    required_exchanges = set()
 
-    if not isinstance(instruments, list):
-        return {
-            "Status": "BUYABILITY_SCAN_NFO_MASTER_INVALID",
-            "Reason": "NFO instrument master is not a list",
-            "Live Order": False,
-            "Paper Trade": False,
-        }
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+
+        candidate = item.get("Candidate")
+        risk_contract = item.get("Risk Contract")
+
+        if not isinstance(candidate, dict) or not isinstance(
+            risk_contract, dict
+        ):
+            continue
+
+        candidate_identity, candidate_error = (
+            normalise_contract_identity(candidate)
+        )
+        risk_identity, risk_error = (
+            normalise_contract_identity(risk_contract)
+        )
+
+        if (
+            candidate_error
+            or risk_error
+            or candidate_identity != risk_identity
+        ):
+            continue
+
+        underlying = candidate_identity[1]
+        exchange = expected_exchange(underlying)
+
+        if not is_supported_underlying(underlying) or exchange is None:
+            continue
+
+        if candidate_identity[2] != exchange:
+            continue
+
+        required_exchanges.add(exchange)
+
+    instruments_by_exchange = {}
+
+    for exchange in sorted(required_exchanges):
+        try:
+            exchange_instruments = kite.instruments(exchange)
+        except Exception as exc:
+            return {
+                "Status": "BUYABILITY_SCAN_INSTRUMENT_MASTER_FAILED",
+                "Reason": (
+                    f"{exchange} instrument master failed: "
+                    f"{type(exc).__name__}: {exc}"
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        if not isinstance(exchange_instruments, list):
+            return {
+                "Status": "BUYABILITY_SCAN_INSTRUMENT_MASTER_INVALID",
+                "Reason": (
+                    f"{exchange} instrument master is not a list"
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        instruments_by_exchange[exchange] = exchange_instruments
 
     for item in candidates:
         if not isinstance(item, dict):
@@ -160,19 +213,27 @@ def scan_buyability(
             })
             continue
 
+        underlying = candidate_identity[1]
+        exchange = expected_exchange(underlying)
+
         if (
-            candidate_identity[1] != "NIFTY"
-            or candidate_identity[2] != "NFO"
+            not is_supported_underlying(underlying)
+            or exchange is None
+            or candidate_identity[2] != exchange
         ):
             rejected.append({
                 "Selection Rank": rank,
                 "Trading Symbol": candidate.get("Trading Symbol"),
-                "Reason": "Contract is not a NIFTY NFO option",
+                "Reason": (
+                    "Contract underlying or exchange is not an approved "
+                    "JKJ multi-index identity"
+                ),
             })
             continue
 
         trading_symbol = candidate.get("Trading Symbol")
         instrument_token = risk_contract.get("Instrument Token")
+        instruments = instruments_by_exchange.get(exchange, [])
 
         matches = [
             instrument
@@ -187,7 +248,10 @@ def scan_buyability(
             rejected.append({
                 "Selection Rank": rank,
                 "Trading Symbol": trading_symbol,
-                "Reason": "Current NFO contract is missing or not unique",
+                "Reason": (
+                    "Current contract is missing or not unique in the "
+                    "approved exchange instrument master"
+                ),
             })
             continue
 
@@ -221,7 +285,7 @@ def scan_buyability(
             continue
 
         try:
-            quote = kite.quote([f"NFO:{trading_symbol}"])
+            quote = kite.quote([f"{exchange}:{trading_symbol}"])
         except Exception as exc:
             rejected.append({
                 "Selection Rank": rank,

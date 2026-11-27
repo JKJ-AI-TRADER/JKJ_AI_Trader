@@ -22,6 +22,11 @@ import math
 from datetime import date, datetime
 from typing import Any, Dict
 
+from modules.jkj_multi_index_config import (
+    expected_exchange,
+    is_supported_underlying,
+)
+
 
 LIVE_ORDER = False
 PAPER_TRADE = False
@@ -205,16 +210,18 @@ def _validate_history(symbol: str, history: Any):
                 "Trading Symbol does not match its history key."
             )
 
-        if full_identity[1] != "NIFTY":
+        if not is_supported_underlying(full_identity[1]):
             return None, (
                 f"{symbol}: observation {observation_number} "
-                "Underlying is not NIFTY."
+                "Underlying is not an approved JKJ index."
             )
 
-        if full_identity[2] != "NFO":
+        expected_exchange_name = expected_exchange(full_identity[1])
+        if full_identity[2] != expected_exchange_name:
             return None, (
                 f"{symbol}: observation {observation_number} "
-                "Exchange is not NFO."
+                f"Exchange must be {expected_exchange_name} for "
+                f"{full_identity[1]}."
             )
 
         identity = (
@@ -241,11 +248,11 @@ def _validate_history(symbol: str, history: Any):
                 "has an invalid Current Price."
             )
 
-        spot_price = source_record.get("NIFTY Spot Price")
+        spot_price = source_record.get("Underlying Spot Price")
         if not _valid_number(spot_price, positive=True):
             return None, (
                 f"{symbol}: observation {observation_number} "
-                "has an invalid NIFTY Spot Price."
+                "has an invalid Underlying Spot Price."
             )
 
         volume = source_record.get("Volume")

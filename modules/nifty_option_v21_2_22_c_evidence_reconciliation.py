@@ -28,6 +28,11 @@ from datetime import date, datetime
 import math
 from typing import Any, Dict, List
 
+from modules.jkj_multi_index_config import (
+    expected_exchange,
+    is_supported_underlying,
+)
+
 
 LIVE_ORDER = False
 PAPER_TRADE = False
@@ -446,16 +451,18 @@ def reconcile_candidate(
             len(observations),
         )
 
-    if qualification_identity[1] != "NIFTY":
+    if not is_supported_underlying(qualification_identity[1]):
         return insufficient(
-            "V21.2.20 contract identity Underlying is not NIFTY.",
+            "V21.2.20 contract identity Underlying is not an approved JKJ index.",
             symbol,
             len(observations),
         )
 
-    if qualification_identity[2] != "NFO":
+    expected_exchange_name = expected_exchange(qualification_identity[1])
+    if qualification_identity[2] != expected_exchange_name:
         return insufficient(
-            "V21.2.20 contract identity Exchange is not NFO.",
+            "V21.2.20 contract identity Exchange does not match the "
+            "approved exchange for the underlying.",
             symbol,
             len(observations),
         )

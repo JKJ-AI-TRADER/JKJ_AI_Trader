@@ -63,7 +63,7 @@ class B2MomentumAdapterTests(unittest.TestCase):
                 "Option Type": "CE",
                 "Instrument Token": 123456,
                 "Current Price": 100.0 + (index * 5),
-                "NIFTY Spot Price": 25000.0 + (index * 10),
+                "Underlying Spot Price": 25000.0 + (index * 10),
                 "Volume": 1000 + (index * 100),
                 "Open Interest": 5000 + (index * 200),
                 "Timestamp": (
@@ -208,7 +208,7 @@ class B2MomentumAdapterTests(unittest.TestCase):
 
     def test_rejects_invalid_spot_price(self):
         self.evidence["Observations"][self.symbol][0][
-            "NIFTY Spot Price"
+            "Underlying Spot Price"
         ] = float("nan")
         self.assertEqual(self.build()["Status"], "REJECTED")
 

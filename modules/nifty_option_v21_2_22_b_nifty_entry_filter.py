@@ -1,8 +1,12 @@
-"""Fail-closed NIFTY-only entry filter for the V21.2.22-B pipeline."""
+"""Fail-closed approved multi-index entry filter for the V21.2.22-B pipeline."""
 
 from copy import deepcopy
 from typing import Any, Dict
 
+from modules.jkj_multi_index_config import (
+    expected_exchange,
+    is_supported_underlying,
+)
 from modules.nifty_option_contract_identity import (
     normalise_contract_identity,
 )
@@ -18,9 +22,14 @@ def filter_nifty_entry_candidates(
 ) -> Dict[str, Any]:
     """
     Retain only B-v2 candidates with an exact seven-field identity
-    match in V21.2.20 qualification and NIFTY/NFO classification.
+    match in V21.2.20 qualification and an approved index/exchange
+    classification.
 
     Original inputs and ranking records are never modified.
+
+    The function name and existing output keys are retained for
+    backward compatibility while the identity gate now supports
+    NIFTY, BANKNIFTY, FINNIFTY and SENSEX.
     """
 
     def rejected(reason):
@@ -120,12 +129,27 @@ def filter_nifty_entry_candidates(
 
         seen_identities.add(identity)
 
-        if identity[1] != "NIFTY" or identity[2] != "NFO":
+        underlying = identity[1]
+        exchange = identity[2]
+
+        if not is_supported_underlying(underlying):
             excluded.append({
                 "Trading Symbol": symbol,
-                "Underlying": identity[1],
-                "Exchange": identity[2],
-                "Reason": "Outside the NIFTY/NFO entry pipeline.",
+                "Underlying": underlying,
+                "Exchange": exchange,
+                "Reason": "Unsupported underlying index.",
+            })
+            continue
+
+        if exchange != expected_exchange(underlying):
+            excluded.append({
+                "Trading Symbol": symbol,
+                "Underlying": underlying,
+                "Exchange": exchange,
+                "Reason": (
+                    f"Invalid exchange for {underlying}; "
+                    f"expected {expected_exchange(underlying)}."
+                ),
             })
             continue
 
@@ -145,6 +169,8 @@ def filter_nifty_entry_candidates(
     filtered_refresh["Candidate Count"] = len(accepted)
 
     category_counts = {}
+    underlying_counts = {}
+
     for item in accepted:
         category = item.get("Category")
         if isinstance(category, str):
@@ -152,7 +178,14 @@ def filter_nifty_entry_candidates(
                 category_counts.get(category, 0) + 1
             )
 
+        underlying = item.get("Underlying")
+        if isinstance(underlying, str):
+            underlying_counts[underlying] = (
+                underlying_counts.get(underlying, 0) + 1
+            )
+
     filtered_refresh["Category Counts"] = category_counts
+    filtered_refresh["Underlying Counts"] = underlying_counts
 
     return {
         "Status": "NIFTY_ENTRY_FILTER_COMPLETE",

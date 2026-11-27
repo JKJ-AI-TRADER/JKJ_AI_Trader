@@ -9,6 +9,11 @@ from datetime import date, datetime
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
+from modules.jkj_multi_index_config import (
+    expected_exchange,
+    is_supported_underlying,
+)
+
 
 def _positive_finite_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -373,14 +378,16 @@ def validate_fresh_entry_quote(
     if risk_contract.get("Trading Symbol") != trading_symbol:
         return rejected("ENTRY_QUOTE_REJECTED", "Risk symbol mismatch")
 
+    underlying = risk_contract.get("Underlying")
     if (
-        risk_contract.get("Underlying") != "NIFTY"
+        not is_supported_underlying(underlying)
         or risk_contract.get("Option Type") not in ("CE", "PE")
         or _identity(risk_contract) is None
     ):
         return rejected("ENTRY_QUOTE_REJECTED", "Risk contract identity is invalid")
 
-    quote_key = f"NFO:{trading_symbol}"
+    exchange = expected_exchange(underlying)
+    quote_key = f"{exchange}:{trading_symbol}"
     if not isinstance(quote_response, dict):
         return rejected("ENTRY_QUOTE_REJECTED", "Raw Kite quote response is invalid")
 

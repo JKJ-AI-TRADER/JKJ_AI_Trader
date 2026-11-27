@@ -131,53 +131,51 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
         kite.instruments.side_effect = [
             [
                 option_row(
-                    "NIFTY",
-                    "NFO",
-                    24900,
-                    date(2099, 12, 31),
-                    "CE",
-                    "NIFTY24900CE",
+                    "NIFTY", "NFO", 24900,
+                    date(2099, 12, 31), "CE", "NIFTY24900CE",
                 ),
                 option_row(
-                    "NIFTY",
-                    "NFO",
-                    24900,
-                    date(2099, 12, 31),
-                    "PE",
-                    "NIFTY24900PE",
+                    "NIFTY", "NFO", 24900,
+                    date(2099, 12, 31), "PE", "NIFTY24900PE",
                 ),
             ],
             [
                 option_row(
-                    "SENSEX",
-                    "BFO",
-                    82100,
-                    date(2099, 12, 31),
-                    "CE",
-                    "SENSEX82100CE",
+                    "BANKNIFTY", "NFO", 56000,
+                    date(2099, 12, 31), "CE", "BANKNIFTY56000CE",
                 ),
                 option_row(
-                    "SENSEX",
-                    "BFO",
-                    82100,
-                    date(2099, 12, 31),
-                    "PE",
-                    "SENSEX82100PE",
+                    "BANKNIFTY", "NFO", 56000,
+                    date(2099, 12, 31), "PE", "BANKNIFTY56000PE",
+                ),
+            ],
+            [
+                option_row(
+                    "FINNIFTY", "NFO", 26000,
+                    date(2099, 12, 31), "CE", "FINNIFTY26000CE",
+                ),
+                option_row(
+                    "FINNIFTY", "NFO", 26000,
+                    date(2099, 12, 31), "PE", "FINNIFTY26000PE",
+                ),
+            ],
+            [
+                option_row(
+                    "SENSEX", "BFO", 82100,
+                    date(2099, 12, 31), "CE", "SENSEX82100CE",
+                ),
+                option_row(
+                    "SENSEX", "BFO", 82100,
+                    date(2099, 12, 31), "PE", "SENSEX82100PE",
                 ),
             ],
         ]
 
         kite.ltp.side_effect = [
-            {
-                "NSE:NIFTY 50": {
-                    "last_price": 24900
-                }
-            },
-            {
-                "BSE:SENSEX": {
-                    "last_price": 82100
-                }
-            },
+            {"NSE:NIFTY 50": {"last_price": 24900}},
+            {"NSE:NIFTY BANK": {"last_price": 56000}},
+            {"NSE:NIFTY FIN SERVICE": {"last_price": 26000}},
+            {"BSE:SENSEX": {"last_price": 82100}},
         ]
 
         universe, metadata = (
@@ -189,12 +187,12 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
 
         self.assertEqual(
             len(universe),
-            4,
+            8,
         )
 
         self.assertEqual(
             {x["Underlying"] for x in universe},
-            {"NIFTY", "SENSEX"},
+            {"NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"},
         )
 
         self.assertEqual(
@@ -214,6 +212,16 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
             },
             {"BFO"},
         )
+
+        for underlying in ("BANKNIFTY", "FINNIFTY"):
+            self.assertEqual(
+                {
+                    x["Exchange"]
+                    for x in universe
+                    if x["Underlying"] == underlying
+                },
+                {"NFO"},
+            )
 
         self.assertEqual(
             metadata["NIFTY"]["Exchange"],
@@ -241,12 +249,17 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
 
         kite.instruments.side_effect = [
             nifty_instruments,
+            [],
+            [],
             RuntimeError("Simulated BFO failure"),
         ]
 
-        kite.ltp.return_value = {
-            "NSE:NIFTY 50": {"last_price": 24900}
-        }
+        kite.ltp.side_effect = [
+            {"NSE:NIFTY 50": {"last_price": 24900}},
+            {"NSE:NIFTY BANK": {"last_price": 56000}},
+            {"NSE:NIFTY FIN SERVICE": {"last_price": 26000}},
+            {"BSE:SENSEX": {"last_price": 82100}},
+        ]
 
         universe, metadata = _build_multi_index_universe(
             kite, 1
@@ -287,12 +300,25 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
 
         kite.instruments.side_effect = [
             RuntimeError("Simulated NFO failure"),
+            [],
+            [],
             sensex_instruments,
         ]
 
-        kite.ltp.return_value = {
-            "BSE:SENSEX": {"last_price": 82100}
-        }
+        def ltp_by_key(key):
+            spot_values = {
+                "NSE:NIFTY 50": 24900,
+                "NSE:NIFTY BANK": 56000,
+                "NSE:NIFTY FIN SERVICE": 26000,
+                "BSE:SENSEX": 82100,
+            }
+            if key not in spot_values:
+                return {}
+            return {
+                key: {"last_price": spot_values[key]}
+            }
+
+        kite.ltp.side_effect = ltp_by_key
 
         universe, metadata = _build_multi_index_universe(
             kite, 1

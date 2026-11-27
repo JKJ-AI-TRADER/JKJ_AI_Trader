@@ -10,13 +10,18 @@ from modules.nifty_option_v21_2_18_baseline import capture_915_baseline
 IST = ZoneInfo("Asia/Kolkata")
 
 
-def fake_instrument():
+def fake_instrument(
+    name="NIFTY",
+    tradingsymbol="NIFTYTEST",
+    strike=23000.0,
+    expiry=None,
+):
     return {
-        "name": "NIFTY",
+        "name": name,
         "instrument_type": "CE",
-        "expiry": datetime(2026, 10, 27).date(),
-        "strike": 23000.0,
-        "tradingsymbol": "NIFTYTEST",
+        "expiry": expiry or datetime(2026, 12, 1).date(),
+        "strike": strike,
+        "tradingsymbol": tradingsymbol,
     }
 
 
@@ -26,20 +31,56 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
 
         def instruments_for(exchange):
             if exchange == "NFO":
-                return [fake_instrument()]
+                return [
+                    fake_instrument(
+                        name="NIFTY",
+                        tradingsymbol="NIFTYTEST",
+                    ),
+                    fake_instrument(
+                        name="BANKNIFTY",
+                        tradingsymbol="BANKNIFTYTEST",
+                        strike=50000.0,
+                    ),
+                    fake_instrument(
+                        name="FINNIFTY",
+                        tradingsymbol="FINNIFTYTEST",
+                        strike=25000.0,
+                    ),
+                ]
             if exchange == "BFO":
-                return []
+                return [
+                    fake_instrument(
+                        name="SENSEX",
+                        tradingsymbol="SENSEXTEST",
+                        strike=84000.0,
+                    )
+                ]
             raise AssertionError(f"Unexpected exchange: {exchange}")
 
         kite.instruments.side_effect = instruments_for
         kite.ltp.return_value = {
-            "NSE:NIFTY 50": {"last_price": 23000.0}
+            "NSE:NIFTY 50": {"last_price": 23000.0},
+            "NSE:NIFTY BANK": {"last_price": 50000.0},
+            "NSE:NIFTY FIN SERVICE": {"last_price": 25000.0},
+            "BSE:SENSEX": {"last_price": 84000.0},
         }
         kite.quote.return_value = {
             "NFO:NIFTYTEST": {
                 "last_price": 100.0,
                 "ohlc": {"close": 98.0},
-            }
+            },
+            "NFO:BANKNIFTYTEST": {
+                "last_price": 100.0,
+                "ohlc": {"close": 98.0},
+            },
+            "NFO:FINNIFTYTEST": {
+                "last_price": 100.0,
+                "ohlc": {"close": 98.0},
+            },
+            "BFO:SENSEXTEST": {
+                "last_price": 100.0,
+                "ohlc": {"close": 98.0},
+            },
         }
         return kite
 
@@ -83,7 +124,7 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         with patch(
             "modules.nifty_option_v21_2_18_baseline.datetime"
         ) as mocked_datetime:
-            mocked_datetime.now.side_effect = [start, start, finish]
+            mocked_datetime.now.side_effect = [start, start, start, start, start, finish]
             result = capture_915_baseline(kite)
 
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_OUTSIDE_WINDOW")
@@ -101,7 +142,7 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         with patch(
             "modules.nifty_option_v21_2_18_baseline.datetime"
         ) as mocked_datetime:
-            mocked_datetime.now.side_effect = [start, start, finish]
+            mocked_datetime.now.side_effect = [start, start, start, start, start, finish]
             result = capture_915_baseline(kite, strikes_each_side=0)
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_INCOMPLETE")
         self.assertFalse(result["Live Order"])
@@ -120,7 +161,7 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         with patch(
             "modules.nifty_option_v21_2_18_baseline.datetime"
         ) as mocked_datetime:
-            mocked_datetime.now.side_effect = [start, start, finish]
+            mocked_datetime.now.side_effect = [start, start, start, start, start, finish]
             result = capture_915_baseline(kite, strikes_each_side=0)
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_INCOMPLETE")
         self.assertFalse(result["Live Order"])
@@ -133,7 +174,7 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         with patch(
             "modules.nifty_option_v21_2_18_baseline.datetime"
         ) as mocked_datetime:
-            mocked_datetime.now.side_effect = [start, start, finish]
+            mocked_datetime.now.side_effect = [start, start, start, start, start, finish]
             result = capture_915_baseline(kite, strikes_each_side=0)
 
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
@@ -189,7 +230,7 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
             result = capture_915_baseline(kite, strikes_each_side=0)
 
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
-        self.assertEqual(kite.ltp.call_count, 2)
+        self.assertEqual(kite.ltp.call_count, 5)
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 
@@ -234,7 +275,7 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         with patch(
             "modules.nifty_option_v21_2_18_baseline.datetime"
         ) as mocked_datetime:
-            mocked_datetime.now.side_effect = [start, start, finish]
+            mocked_datetime.now.side_effect = [start, start, start, start, start, finish]
             result = capture_915_baseline(
                 kite,
                 strikes_each_side=0,
@@ -245,13 +286,38 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         # Supplied NFO data avoids a duplicate NFO download.
         # The independent BFO lookup is still attempted.
         kite.instruments.assert_called_once_with("BFO")
-        kite.ltp.assert_called_once_with("NSE:NIFTY 50")
+        self.assertEqual(kite.ltp.call_count, 4)
+        kite.ltp.assert_any_call("NSE:NIFTY 50")
+        kite.ltp.assert_any_call("NSE:NIFTY BANK")
+        kite.ltp.assert_any_call("NSE:NIFTY FIN SERVICE")
+        kite.ltp.assert_any_call("BSE:SENSEX")
         kite.quote.assert_called_once()
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 
-    def test_capture_includes_nifty_and_sensex_records(self):
+    def test_capture_includes_all_four_approved_indexes(self):
         kite = self.make_kite()
+
+        banknifty_instrument = {
+            "name": "BANKNIFTY",
+            "exchange": "NFO",
+            "instrument_type": "CE",
+            "expiry": datetime(2026, 12, 1).date(),
+            "strike": 52000.0,
+            "tradingsymbol": "BANKNIFTYTEST",
+            "instrument_token": 98766,
+        }
+
+        finnifty_instrument = {
+            "name": "FINNIFTY",
+            "exchange": "NFO",
+            "instrument_type": "CE",
+            "expiry": datetime(2026, 12, 1).date(),
+            "strike": 25000.0,
+            "tradingsymbol": "FINNIFTYTEST",
+            "instrument_token": 98767,
+        }
+
         sensex_instrument = {
             "name": "SENSEX",
             "exchange": "BFO",
@@ -264,20 +330,36 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
 
         def instruments_for(exchange):
             if exchange == "NFO":
-                return [fake_instrument()]
+                return [
+                    fake_instrument(),
+                    banknifty_instrument,
+                    finnifty_instrument,
+                ]
             if exchange == "BFO":
                 return [sensex_instrument]
             raise AssertionError(f"Unexpected exchange: {exchange}")
 
         kite.instruments.side_effect = instruments_for
+
         kite.ltp.side_effect = [
             {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"NSE:NIFTY BANK": {"last_price": 52000.0}},
+            {"NSE:NIFTY FIN SERVICE": {"last_price": 25000.0}},
             {"BSE:SENSEX": {"last_price": 82100.0}},
         ]
+
         kite.quote.return_value = {
             "NFO:NIFTYTEST": {
                 "last_price": 100.0,
                 "ohlc": {"close": 98.0},
+            },
+            "NFO:BANKNIFTYTEST": {
+                "last_price": 150.0,
+                "ohlc": {"close": 145.0},
+            },
+            "NFO:FINNIFTYTEST": {
+                "last_price": 120.0,
+                "ohlc": {"close": 115.0},
             },
             "BFO:SENSEXTEST": {
                 "last_price": 200.0,
@@ -291,12 +373,22 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
             "modules.nifty_option_v21_2_18_baseline.datetime"
         ) as mocked_datetime:
             mocked_datetime.now.return_value = start
-            result = capture_915_baseline(kite, strikes_each_side=0)
+            result = capture_915_baseline(
+                kite,
+                strikes_each_side=0,
+                instruments=instruments_for("NFO"),
+            )
 
         self.assertEqual(result["Status"], "BASELINE_CAPTURE_COMPLETE")
         self.assertEqual(result["NIFTY Baseline Count"], 1)
+        self.assertEqual(result["BANKNIFTY Baseline Count"], 1)
+        self.assertEqual(result["FINNIFTY Baseline Count"], 1)
         self.assertEqual(result["SENSEX Baseline Count"], 1)
-        self.assertEqual(result["Baseline Count"], 2)
+        self.assertEqual(result["Baseline Count"], 4)
+
+        self.assertEqual(result["NIFTY Capture Status"], "CAPTURED")
+        self.assertEqual(result["BANKNIFTY Capture Status"], "CAPTURED")
+        self.assertEqual(result["FINNIFTY Capture Status"], "CAPTURED")
         self.assertEqual(result["SENSEX Capture Status"], "CAPTURED")
 
         records = {
@@ -306,6 +398,13 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
 
         self.assertEqual(records["NIFTYTEST"]["Underlying"], "NIFTY")
         self.assertEqual(records["NIFTYTEST"]["Exchange"], "NFO")
+
+        self.assertEqual(records["BANKNIFTYTEST"]["Underlying"], "BANKNIFTY")
+        self.assertEqual(records["BANKNIFTYTEST"]["Exchange"], "NFO")
+
+        self.assertEqual(records["FINNIFTYTEST"]["Underlying"], "FINNIFTY")
+        self.assertEqual(records["FINNIFTYTEST"]["Exchange"], "NFO")
+
         self.assertEqual(records["SENSEXTEST"]["Underlying"], "SENSEX")
         self.assertEqual(records["SENSEXTEST"]["Exchange"], "BFO")
         self.assertEqual(records["SENSEXTEST"]["9:15 Price"], 200.0)
@@ -427,6 +526,8 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         kite.instruments.side_effect = instruments_for
         kite.ltp.side_effect = [
             {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"NSE:NIFTY BANK": {"last_price": 52000.0}},
+            {"NSE:NIFTY FIN SERVICE": {"last_price": 25000.0}},
             {"BSE:SENSEX": {"last_price": 82100.0}},
         ]
         kite.quote.return_value = {
@@ -483,6 +584,8 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         kite.instruments.side_effect = instruments_for
         kite.ltp.side_effect = [
             {"NSE:NIFTY 50": {"last_price": 23000.0}},
+            {"NSE:NIFTY BANK": {"last_price": 52000.0}},
+            {"NSE:NIFTY FIN SERVICE": {"last_price": 25000.0}},
             {"BSE:SENSEX": {"last_price": 82100.0}},
         ]
         kite.quote.side_effect = [
