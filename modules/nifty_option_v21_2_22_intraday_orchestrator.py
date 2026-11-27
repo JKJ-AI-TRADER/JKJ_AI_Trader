@@ -144,7 +144,27 @@ def run_v21_2_22_a(
             "Paper Trade": PAPER_TRADE,
         }
 
+    # Fail closed unless the market-session result is explicitly valid.
+    valid_session_states = {
+        "BEFORE_PRE_MARKET",
+        "PRE_MARKET",
+        "MARKET_SESSION",
+        "MARKET_CLOSED",
+    }
+
     session_state = market_result.get("Session State")
+
+    if (
+        market_result.get("Status") != "EVALUATED"
+        or session_state not in valid_session_states
+    ):
+        return {
+            "Status": "MARKET_SESSION_NOT_READY",
+            "Market Session Result": market_result,
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": PAPER_TRADE,
+            "Execution Performed": False,
+        }
 
     print("Market Session:", session_state)
 

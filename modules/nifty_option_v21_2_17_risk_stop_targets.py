@@ -27,6 +27,10 @@ Diagnostic principle:
 
 import math
 
+from modules.nifty_option_contract_identity import (
+    validate_observation_history,
+)
+
 
 from modules.nifty_option_entry_risk_context import (
     evaluate_entry_risk_context,
@@ -67,6 +71,8 @@ def _base_contract_data(decision_item):
         "Underlying": decision_item.get(
             "Underlying"
         ),
+        "Exchange": decision_item.get("Exchange"),
+        "Instrument Token": decision_item.get("Instrument Token"),
         "Expiry": decision_item.get(
             "Expiry"
         ),
@@ -263,6 +269,29 @@ def evaluate_real_market_risk_stop_targets(
                 "Observation Identity": (
                     observation_identity
                 ),
+                "Live Order": False,
+                "Paper Trade": False,
+            })
+            continue
+
+        # Validate full identity BEFORE entry-risk, stop-loss,
+        # or target calculations.
+        contract_identity, identity_error = (
+            validate_observation_history(
+                decision_item,
+                contract_observations,
+            )
+        )
+
+        if identity_error:
+            results.append({
+                "Status": "RISK_STOP_TARGETS_REJECTED",
+                **contract_data,
+                "Reason": (
+                    "Seven-field contract identity validation failed: "
+                    + identity_error
+                ),
+                "Observation Identity": observation_identity,
                 "Live Order": False,
                 "Paper Trade": False,
             })

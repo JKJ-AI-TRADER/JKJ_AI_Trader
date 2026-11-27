@@ -1,0 +1,166 @@
+"""
+JKJ AI Trader
+Real-Market Paper-Position Monitor Adapter — Offline Tests
+
+These tests do NOT connect to Zerodha and do NOT modify the paper journal.
+They mock the external market-data and exit-mutation boundaries.
+"""
+
+from datetime import datetime, timezone, timedelta
+from unittest.mock import patch
+
+from modules.intraday_option_paper_position_monitor_adapter import (
+    monitor_existing_paper_position,
+)
+
+
+def make_open_trade():
+    return {
+        "Status": "OPEN",
+        "Symbol": "NIFTY2691525000PE",
+        "Instrument Token": 12125186,
+        "Underlying": "NIFTY",
+        "Expiry": "2026-11-03",
+        "Strike": 25000.0,
+        "Option Type": "PE",
+        "Entry Time": "2026-11-05T09:20:00+05:30",
+        "Entry Price": 1600.0,
+        "Current Price": 1600.0,
+        "Peak Price": 1600.0,
+        "Stop Loss": 1550.0,
+        "Target": 1700.0,
+        "Original Quantity": 65,
+        "Current Quantity": 65,
+    }
+
+
+def make_instrument():
+    return {
+        "tradingsymbol": "NIFTY2691525000PE",
+        "instrument_token": 12125186,
+        "name": "NIFTY",
+        "expiry": "2026-11-03",
+        "strike": 25000.0,
+        "instrument_type": "PE",
+        "lot_size": 65,
+    }
+
+
+def make_quote():
+    last_trade_time = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    return {
+        "NFO:NIFTY2691525000PE": {
+            "instrument_token": 12125186,
+            "last_price": 1652.0,
+            "volume": 100000,
+            "last_trade_time": last_trade_time,
+        }
+    }
+
+
+def make_observed():
+    last_trade_time = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    return {
+        "Status": "READY",
+        "Data Status": "VALID",
+        "Trading Symbol": "NIFTY2691525000PE",
+        "Instrument Token": 12125186,
+        "Current Price": 1652.0,
+        "Last Trade Time": last_trade_time.isoformat(),
+    }
+
+
+def test_mocked_hold_path():
+    trade = make_open_trade()
+
+    fake_kite = type("FakeKite", (), {})()
+    fake_kite.instruments = lambda segment: [make_instrument()]
+    fake_kite.quote = lambda symbols: make_quote()
+
+    fake_v10 = {
+        "Status": "READY",
+        "Decision": "HOLD",
+        "Current Price": 1652.0,
+    }
+
+    fake_exit = {
+        "Status": "HOLD",
+        "Position Status": "HOLD",
+    }
+
+    with patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "adapt_zerodha_option_quote",
+        return_value={
+            "Status": "READY",
+            "Trading Symbol": "NIFTY2691525000PE",
+            "Instrument Token": 12125186,
+            "Underlying": "NIFTY",
+            "Current Price": 1652.0,
+            "Volume": 100000,
+            "Last Trade Time": "2026-11-05T13:55:00+05:30",
+        },
+    ), patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "observe_option_market",
+        return_value=make_observed(),
+    ), patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "monitor_option_paper_position",
+        return_value=fake_v10,
+    ) as mock_v10, patch(
+        "modules.intraday_option_paper_position_monitor_adapter."
+        "process_paper_exit",
+        return_value=fake_exit,
+    ) as mock_exit:
+
+        result = monitor_existing_paper_position(
+            kite=fake_kite,
+            paper_trade=trade,
+            current_time=datetime(
+                2026, 11, 5, 14, 0, 0
+            ),
+            momentum_status="STRONG",
+            volume_status="STRONG",
+            underlying_status="SUPPORTIVE",
+            structure_status="STRONG",
+        )
+
+    print("DEBUG RESULT:", result)
+    assert result["Status"] == "PAPER_POSITION_MONITORED"
+    assert result["Market Data Status"] == "VALID"
+    assert result["Trading Symbol"] == "NIFTY2691525000PE"
+    assert result["Current Price"] == 1652.0
+    assert result["Decision"] == "HOLD"
+    assert result["Existing Paper Position"] is True
+    assert result["Live Order"] is False
+
+    mock_v10.assert_called_once()
+    mock_exit.assert_called_once()
+
+    print("PASS: Mocked HOLD monitoring pipeline completed safely.")
+
+
+def test_missing_context_blocks_before_market_access():
+    trade = make_open_trade()
+
+    result = monitor_existing_paper_position(
+        kite=None,
+        paper_trade=trade,
+        momentum_status=None,
+        volume_status=None,
+        underlying_status=None,
+        structure_status=None,
+    )
+
+    assert result["Status"] == "MONITOR_BLOCKED_DECISION_CONTEXT_UNAVAILABLE"
+    assert result["Live Order"] is False
+    assert result["Paper Trade"] is False
+
+    print("PASS: Missing decision context blocks before market access.")
+
+
+if __name__ == "__main__":
+    test_mocked_hold_path()
+    test_missing_context_blocks_before_market_access()
+    print("ALL ADAPTER OFFLINE TESTS: PASS")

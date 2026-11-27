@@ -322,6 +322,7 @@ def _classify_candidate(
         return {
             "Category": "REJECTED",
             "Evidence Observation": None,
+            "Rejection Reason": "NO_OBSERVATION_HISTORY",
         }
 
     states = _states_by_observation(record)
@@ -330,6 +331,7 @@ def _classify_candidate(
         return {
             "Category": "REJECTED",
             "Evidence Observation": None,
+            "Rejection Reason": "STATE_HISTORY_MISMATCH",
         }
 
     current_state = record.get("State", "NEW")
@@ -402,6 +404,21 @@ def _classify_candidate(
     return {
         "Category": "REJECTED",
         "Evidence Observation": None,
+        "Rejection Reason": "NO_DEVELOPING_OR_RECENT_EVIDENCE",
+        "Current State": current_state,
+        "Observation Count": len(history),
+        "Current Movement %": _number(
+            latest.get("Recent Movement %")
+        ),
+        "Current Velocity %/sec": _number(
+            latest.get("Latest Velocity %/sec")
+        ),
+        "Current Acceleration %/sec2": _number(
+            latest.get("Latest Acceleration %/sec2")
+        ),
+        "Current Recovery %": _number(
+            latest.get("Current Recovery %")
+        ),
     }
 
 
@@ -598,6 +615,12 @@ def refresh_developing_candidates_v2(
 
         classified_candidates.append({
             "Trading Symbol": symbol,
+            "Underlying": record.get("Underlying"),
+            "Exchange": record.get("Exchange"),
+            "Instrument Token": record.get("Instrument Token"),
+            "Expiry": record.get("Expiry"),
+            "Strike": record.get("Strike"),
+            "Option Type": record.get("Option Type"),
             "Category": category,
             "Lifecycle State": record.get(
                 "State",

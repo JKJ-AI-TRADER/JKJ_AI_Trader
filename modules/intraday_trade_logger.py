@@ -56,6 +56,7 @@ def create_trade_record(
     momentum_score=None,
     entry_status=None,
     entry_reason=None,
+    instrument_token=None,
 ):
     """
     Create a new trade record.
@@ -114,12 +115,23 @@ def create_trade_record(
             "Reason": "Entry price must be greater than zero",
         }
 
+    if instrument_token is not None:
+        if (
+            isinstance(instrument_token, bool)
+            or not isinstance(instrument_token, int)
+            or instrument_token <= 0
+        ):
+            return {
+                "Status": "ERROR",
+                "Reason": "Instrument token must be a positive integer",
+            }
+
     if entry_time is None:
         entry_time = datetime.now().strftime(
             "%Y-%m-%d %H:%M:%S"
         )
 
-    return {
+    record = {
         "Trade ID": trade_id,
         "Status": "OPEN",
 
@@ -157,6 +169,11 @@ def create_trade_record(
         "Exit Events": [],
         "Notes": [],
     }
+
+    if instrument_token is not None:
+        record["Instrument Token"] = instrument_token
+
+    return record
 
 
 # ---------------------------------------------------------
@@ -208,44 +225,33 @@ def update_peak_price(trade, current_price):
 # ---------------------------------------------------------
 
 def record_buy_event(
-    trade,
-    price,
-    quantity,
-    timestamp=None,
-    reason="ENTRY",
+    trade, price, quantity, timestamp=None, reason="ENTRY",
 ):
-    """
-    Record a BUY event.
-
-    Normally used when a position is opened or when a future
-    version supports additional entries.
-    """
-
+    """Record a validated BUY event without partial mutation."""
     if not isinstance(trade, dict):
-        return {
-            "Status": "ERROR",
-            "Reason": "Invalid trade record",
-        }
+        return {"Status": "ERROR", "Reason": "Invalid trade record"}
+
+    if isinstance(price, bool):
+        return {"Status": "ERROR", "Reason": "Invalid price"}
 
     try:
         price = float(price)
-        quantity = int(quantity)
-    except (TypeError, ValueError):
-        return {
-            "Status": "ERROR",
-            "Reason": "Invalid price or quantity",
-        }
+    except (TypeError, ValueError, OverflowError):
+        return {"Status": "ERROR", "Reason": "Invalid price"}
 
-    if price <= 0 or quantity <= 0:
-        return {
-            "Status": "ERROR",
-            "Reason": "Price and quantity must be greater than zero",
-        }
+    quantity = _coerce_whole_quantity(quantity)
+
+    if not math.isfinite(price) or price <= 0:
+        return {"Status": "ERROR", "Reason": "Price must be finite and positive"}
+    if quantity is None or quantity <= 0:
+        return {"Status": "ERROR", "Reason": "Quantity must be a positive whole number"}
+
+    events = trade.get("Exit Events", [])
+    if not isinstance(events, list):
+        return {"Status": "ERROR", "Reason": "Invalid event storage"}
 
     if timestamp is None:
-        timestamp = datetime.now().strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     event = {
         "Action": "BUY",
@@ -255,13 +261,11 @@ def record_buy_event(
         "Reason": reason,
     }
 
-    trade.setdefault("Exit Events", []).append(event)
+    if "Exit Events" not in trade:
+        trade["Exit Events"] = events
+    events.append(event)
 
-    return {
-        "Status": "RECORDED",
-        "Event": event,
-    }
-
+    return {"Status": "RECORDED", "Event": event}
 
 # ---------------------------------------------------------
 # 4. Record a SELL / slice
@@ -393,6 +397,30 @@ def record_sell_event(
         )
 
     net_pnl = gross_pnl - costs - slippage
+    if not math.isfinite(net_pnl):
+        return {"Status": "ERROR", "Message": "Net P&L is not finite."}
+
+    # Validate all cumulative totals before changing the trade.
+    increments = {
+        "Gross P&L": gross_pnl,
+        "Trading Costs": costs,
+        "Slippage": slippage,
+        "Net P&L": net_pnl,
+    }
+    updated_totals = {}
+
+    for field, increment in increments.items():
+        existing = trade.get(field, 0.0)
+        if isinstance(existing, bool):
+            return {"Status": "ERROR", "Message": f"Invalid cumulative field: {field}."}
+        try:
+            existing = float(existing)
+            total = round(existing + increment, 2)
+        except (TypeError, ValueError, OverflowError):
+            return {"Status": "ERROR", "Message": f"Invalid cumulative field: {field}."}
+        if not math.isfinite(existing) or not math.isfinite(total):
+            return {"Status": "ERROR", "Message": f"Non-finite cumulative field: {field}."}
+        updated_totals[field] = total
 
     event = {
         "Action": "SELL",
@@ -406,31 +434,13 @@ def record_sell_event(
         "Reason": reason,
     }
 
+    # Mutate only after all cumulative financial values are validated.
     trade["Exit Events"].append(event)
-
-    trade["Current Quantity"] = (
-        current_quantity - quantity
-    )
-
-    trade["Gross P&L"] = round(
-        trade.get("Gross P&L", 0.0) + gross_pnl,
-        2,
-    )
-
-    trade["Trading Costs"] = round(
-        trade.get("Trading Costs", 0.0) + costs,
-        2,
-    )
-
-    trade["Slippage"] = round(
-        trade.get("Slippage", 0.0) + slippage,
-        2,
-    )
-
-    trade["Net P&L"] = round(
-        trade.get("Net P&L", 0.0) + net_pnl,
-        2,
-    )
+    trade["Current Quantity"] = current_quantity - quantity
+    trade["Gross P&L"] = updated_totals["Gross P&L"]
+    trade["Trading Costs"] = updated_totals["Trading Costs"]
+    trade["Slippage"] = updated_totals["Slippage"]
+    trade["Net P&L"] = updated_totals["Net P&L"]
 
     # Position completely closed
     if trade["Current Quantity"] == 0:

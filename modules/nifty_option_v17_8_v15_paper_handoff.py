@@ -19,6 +19,10 @@ from modules.nifty_option_paper_trade_coordinator import (
     create_qualified_paper_trade,
 )
 
+from modules.nifty_option_paper_trade_qualification import (
+    evaluate_paper_trade_qualification,
+)
+
 
 def _blocked(reason):
     return {
@@ -99,6 +103,56 @@ def handoff_to_v15_paper_trade(
     if missing:
         return _blocked(
             f"V14.5 qualification fields missing: {missing}"
+        )
+
+    # Instrument identity must agree across V17.8 and V14.5.
+    mapped_has_token = "Instrument Token" in mapped_entry
+    qualification_has_token = (
+        "Instrument Token" in exit_qualification
+    )
+
+    if mapped_has_token != qualification_has_token:
+        return _blocked(
+            "Instrument Token must be present in both mapped entry "
+            "and V14.5 qualification, or absent from both"
+        )
+
+    if mapped_has_token:
+        mapped_token = mapped_entry["Instrument Token"]
+        qualification_token = exit_qualification["Instrument Token"]
+
+        for token in (mapped_token, qualification_token):
+            if (
+                isinstance(token, bool)
+                or not isinstance(token, int)
+                or token <= 0
+            ):
+                return _blocked(
+                    "Instrument Token must be a positive integer"
+                )
+
+        if mapped_token != qualification_token:
+            return _blocked(
+                "Instrument Token mismatch between mapped entry "
+                "and V14.5 qualification"
+            )
+
+    # Defence in depth: enforce V15.1 permission at this boundary.
+    permission = evaluate_paper_trade_qualification(
+        exit_qualification
+    )
+
+    if not isinstance(permission, dict):
+        return _blocked(
+            "V15.1 permission evaluator returned an invalid result"
+        )
+
+    if (
+        permission.get("Status") != "QUALIFIED"
+        or permission.get("Paper Trade Permission") != "PERMITTED"
+    ):
+        return _blocked(
+            "V15.1 did not permit this paper-trade handoff"
         )
 
     payload = boundary.get("V15 Entry Payload")

@@ -97,7 +97,7 @@ class DailyOrchestratorOfflineTests(unittest.TestCase):
         get_kite.assert_called_once_with(kite)
         get_session.assert_not_called()
         self.mocks[4].assert_called_once_with(
-            kite, strikes_each_side=10
+            kite, strikes_each_side=10, instruments=None
         )
 
     def test_injected_kite_reused_for_early_surge(self):

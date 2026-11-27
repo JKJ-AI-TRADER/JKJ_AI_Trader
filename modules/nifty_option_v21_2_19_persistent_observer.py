@@ -772,6 +772,9 @@ def run_persistent_observer(
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     max_observations: int = DEFAULT_MAX_OBSERVATIONS,
     strikes_each_side: int = DEFAULT_STRIKES_EACH_SIDE,
+    observation_store=None,
+    lifecycle_store=None,
+    recovery_journey_store=None,
 ) -> Dict[str, Any]:
     """
     Run one persistent observation session.
@@ -895,9 +898,14 @@ def run_persistent_observer(
             "Paper Trade": PAPER_TRADE,
         }
 
-    store = create_intraday_observation_store()
-    lifecycle_store = {}
-    recovery_journey_store = {}
+    if observation_store is None:
+        observation_store = create_intraday_observation_store()
+
+    if lifecycle_store is None:
+        lifecycle_store = {}
+
+    if recovery_journey_store is None:
+        recovery_journey_store = {}
 
     # ---------------------------------------------------------
     # Record initial observation
@@ -929,7 +937,7 @@ def run_persistent_observer(
             )
 
     record_scan_observations(
-        store,
+        observation_store,
         {
             "Results": initial_results,
         },
@@ -1196,7 +1204,7 @@ def run_persistent_observer(
         "Interval Seconds": interval_seconds,
         "Store Summary": store_summary,
         "Observation History": observation_history,
-        "Observation Store": store,
+        "Observation Store": observation_store,
         "Session Movers": _get_session_movers(final_analysis),
         "Final Analysis": final_analysis,
         "Candidate Lifecycle": lifecycle_store,

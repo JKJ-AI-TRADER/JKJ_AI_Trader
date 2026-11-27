@@ -34,11 +34,73 @@ Safety:
 
 from __future__ import annotations
 
+import math
+from datetime import date, datetime
 from typing import Any, Dict
 
 
 LIVE_ORDER = False
 PAPER_TRADE = False
+
+
+IDENTITY_FIELDS = (
+    "Trading Symbol", "Underlying", "Exchange",
+    "Instrument Token", "Expiry", "Strike", "Option Type",
+)
+
+
+def _normalise_contract_identity(candidate):
+    """Validate all seven fields and return a comparable identity tuple."""
+    if not isinstance(candidate, dict):
+        return None, "Candidate must be a dictionary."
+
+    for field in ("Trading Symbol", "Underlying", "Exchange"):
+        value = candidate.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return None, f"Missing or invalid identity field: {field}."
+
+    token = candidate.get("Instrument Token")
+    if isinstance(token, bool) or not isinstance(token, int) or token <= 0:
+        return None, "Instrument Token must be a positive integer."
+
+    expiry_value = candidate.get("Expiry")
+    if isinstance(expiry_value, datetime):
+        expiry = expiry_value.date().isoformat()
+    elif isinstance(expiry_value, date):
+        expiry = expiry_value.isoformat()
+    elif isinstance(expiry_value, str):
+        expiry = expiry_value.strip()
+    else:
+        expiry = ""
+
+    if not expiry:
+        return None, "Missing or invalid identity field: Expiry."
+
+    strike = candidate.get("Strike")
+    if isinstance(strike, bool) or not isinstance(strike, (int, float)):
+        return None, "Strike must be a positive finite number."
+
+    strike = float(strike)
+    if not math.isfinite(strike) or strike <= 0:
+        return None, "Strike must be a positive finite number."
+
+    option_type = candidate.get("Option Type")
+    if not isinstance(option_type, str):
+        return None, "Option Type must be CE or PE."
+    option_type = option_type.strip().upper()
+    if option_type not in {"CE", "PE"}:
+        return None, "Option Type must be CE or PE."
+
+    return (
+        candidate["Trading Symbol"].strip(),
+        candidate["Underlying"].strip().upper(),
+        candidate["Exchange"].strip().upper(),
+        token,
+        expiry,
+        strike,
+        option_type,
+    ), None
+
 
 
 def build_d1_authorized_b1_result(
@@ -118,40 +180,44 @@ def build_d1_authorized_b1_result(
             "Paper Trade": PAPER_TRADE,
         }
 
-    accepted_symbols = []
+    accepted_identity_keys = set()
+    invalid_d1_candidates = []
 
     for candidate in accepted_candidates:
-        if not isinstance(candidate, dict):
+        identity, error = _normalise_contract_identity(candidate)
+        if error:
+            invalid_d1_candidates.append({
+                "Trading Symbol": (
+                    candidate.get("Trading Symbol")
+                    if isinstance(candidate, dict) else None
+                ),
+                "Reason": "D.1 accepted identity invalid: " + error,
+            })
             continue
-
-        symbol = candidate.get("Trading Symbol")
-
-        if symbol and symbol not in accepted_symbols:
-            accepted_symbols.append(symbol)
+        accepted_identity_keys.add(identity)
 
     authorized_candidates = []
     rejected_candidates = []
 
     for candidate in b1_candidates:
-        if not isinstance(candidate, dict):
-            continue
-
-        symbol = candidate.get("Trading Symbol")
-
-        if not symbol:
+        identity, error = _normalise_contract_identity(candidate)
+        if error:
             rejected_candidates.append({
-                "Trading Symbol": symbol,
-                "Reason": "B.1 candidate has no Trading Symbol.",
+                "Trading Symbol": (
+                    candidate.get("Trading Symbol")
+                    if isinstance(candidate, dict) else None
+                ),
+                "Reason": "B.1 candidate identity invalid: " + error,
             })
             continue
 
-        if symbol in accepted_symbols:
+        if identity in accepted_identity_keys:
             authorized_candidates.append(candidate)
         else:
             rejected_candidates.append({
-                "Trading Symbol": symbol,
+                "Trading Symbol": candidate.get("Trading Symbol"),
                 "Reason": (
-                    "Candidate was selected by B.1 but was not "
+                    "Complete seven-field contract identity was not "
                     "accepted by V21.2.22-D.1."
                 ),
             })
@@ -174,8 +240,14 @@ def build_d1_authorized_b1_result(
         ),
 
         "D1 Accepted Candidate Count": len(
-            accepted_symbols
+            accepted_identity_keys
         ),
+
+        "D1 Invalid Identity Candidate Count": len(
+            invalid_d1_candidates
+        ),
+
+        "Rejected D1 Identity Candidates": invalid_d1_candidates,
 
         "Authorized Candidate Count": len(
             authorized_candidates

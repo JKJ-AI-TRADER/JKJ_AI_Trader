@@ -20,7 +20,7 @@ class MorningRunnerTests(unittest.TestCase):
             ("09:09:59", "PREPARE_THEN_WAIT", False),
             ("09:10:00", "WAIT_FOR_PREFERRED_START", False),
             ("09:14:29", "WAIT_FOR_PREFERRED_START", False),
-            ("09:14:30", "WAIT_FOR_PREFERRED_START", False),
+            ("09:14:30", "RUN_ONCE", False),
             ("09:15:00", "RUN_ONCE", False),
             ("09:16:00", "RUN_ONCE", False),
             ("09:16:01", "LATE_START_NO_BASELINE", False),
@@ -179,6 +179,67 @@ class MorningRunnerTests(unittest.TestCase):
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
         mock_orchestrator.assert_called_once()
+
+
+    def test_prepared_instruments_are_forwarded_to_capture_orchestrator(self):
+        prep_time = datetime(2026, 10, 23, 9, 5, tzinfo=IST)
+        capture_time = datetime(2026, 10, 23, 9, 15, tzinfo=IST)
+        instrument_data = [
+            {"instrument_token": 123, "tradingsymbol": "NIFTY_TEST"}
+        ]
+
+        with (
+            patch.object(runner, "datetime") as mock_datetime,
+            patch.object(
+                runner,
+                "validate_stored_baseline",
+                side_effect=[
+                    (False, "No baseline yet"),
+                    (True, "Baseline valid"),
+                ],
+            ),
+            patch.object(
+                runner, "get_runner_action",
+                return_value="PREPARE_THEN_WAIT",
+            ),
+            patch.object(
+                runner,
+                "evaluate_pre_market_controller",
+                return_value={
+                    "Status": "PRE_MARKET_READY",
+                    "NFO Instrument Data": instrument_data,
+                },
+            ) as mock_preparation,
+            patch.object(runner, "_wait_until"),
+            patch.object(
+                runner,
+                "run_v21_2_18_daily_orchestrator",
+                return_value={
+                    "Status": "BASELINE_CAPTURE_COMPLETE",
+                    "Baseline Capture Result": {
+                        "Status": "BASELINE_CAPTURE_COMPLETE",
+                    },
+                    "Live Order": False,
+                    "Paper Trade": False,
+                },
+            ) as mock_orchestrator,
+        ):
+            mock_datetime.now.side_effect = [
+                prep_time, prep_time, prep_time,
+                prep_time, capture_time, capture_time,
+            ]
+
+            result = runner.run_morning_runner()
+
+        mock_preparation.assert_called_once()
+        mock_orchestrator.assert_called_once_with(
+            window_seconds=60,
+            interval_seconds=15,
+            kite=None,
+            instruments=instrument_data,
+        )
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

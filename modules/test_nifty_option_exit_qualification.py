@@ -97,6 +97,34 @@ def test_invalid_stop_distance():
     assert result["Status"] == "REJECTED"
 
 
+def test_nonfinite_and_boolean_numeric_values():
+    bad_values = (
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        False,
+    )
+    for field in (
+        "Entry Price", "Stop Price", "Stop Distance",
+        "Target 1", "Target 2", "Target 3",
+    ):
+        for value in bad_values:
+            data = build_target_data()
+            data[field] = value
+            result = evaluate_exit_qualification(data)
+            assert result["Status"] == "REJECTED", (
+                field, repr(value), result
+            )
+
+
+def test_inconsistent_stop_distance():
+    data = build_target_data()
+    data["Stop Distance"] = 5
+    result = evaluate_exit_qualification(data)
+    assert result["Status"] == "REJECTED"
+
+
 def test_invalid_status():
     data = build_target_data()
     data["Status"] = "INVALID"
@@ -121,6 +149,35 @@ def test_invalid_input():
     assert result["Status"] == "REJECTED"
 
 
+def test_valid_instrument_token_preserved():
+    data = build_target_data()
+    data["Instrument Token"] = 123456
+
+    result = evaluate_exit_qualification(data)
+
+    assert result["Status"] == "EVALUATED"
+    assert result["Instrument Token"] == 123456
+
+
+def test_invalid_instrument_tokens_rejected():
+    for token in (0, -1, True, False, "123456", 123.0):
+        data = build_target_data()
+        data["Instrument Token"] = token
+
+        result = evaluate_exit_qualification(data)
+
+        assert result["Status"] == "REJECTED", (
+            repr(token), result
+        )
+
+
+def test_legacy_input_without_instrument_token():
+    result = evaluate_exit_qualification(build_target_data())
+
+    assert result["Status"] == "EVALUATED"
+    assert "Instrument Token" not in result
+
+
 if __name__ == "__main__":
     test_supported_exit_structure()
     test_developing_exit_structure()
@@ -128,8 +185,13 @@ if __name__ == "__main__":
     test_invalid_targets()
     test_invalid_stop()
     test_invalid_stop_distance()
+    test_nonfinite_and_boolean_numeric_values()
+    test_inconsistent_stop_distance()
     test_invalid_status()
     test_missing_field()
     test_invalid_input()
+    test_valid_instrument_token_preserved()
+    test_invalid_instrument_tokens_rejected()
+    test_legacy_input_without_instrument_token()
 
     print("V14.5 Risk/Reward + Exit Qualification: PASS")

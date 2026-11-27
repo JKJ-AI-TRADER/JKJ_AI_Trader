@@ -18,6 +18,7 @@ Safety:
 """
 
 from datetime import datetime
+import math
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, List
 import time
@@ -37,13 +38,33 @@ def _now_ist() -> datetime:
     return datetime.now(ZoneInfo("Asia/Kolkata"))
 
 
+def _is_valid_positive_number(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+    return math.isfinite(number) and number > 0
+
+
 def _get_nifty_spot(kite) -> float:
     data = kite.ltp(["NSE:NIFTY 50"])
-    quote = data.get("NSE:NIFTY 50", {})
+
+    if not isinstance(data, dict):
+        raise RuntimeError("Invalid NIFTY spot response.")
+
+    quote = data.get("NSE:NIFTY 50")
+
+    if not isinstance(quote, dict):
+        raise RuntimeError("NIFTY spot quote is missing or invalid.")
+
     price = quote.get("last_price")
 
-    if price is None:
-        raise RuntimeError("Unable to obtain NIFTY spot.")
+    if not _is_valid_positive_number(price):
+        raise RuntimeError("NIFTY spot price is invalid.")
 
     return float(price)
 
@@ -58,14 +79,24 @@ def _quote_candidates(kite, candidates: List[Dict[str, Any]]):
     if not symbols:
         return {}
 
-    return kite.quote(symbols)
+    response = kite.quote(symbols)
+
+    if not isinstance(response, dict):
+        raise RuntimeError("Invalid option quote response.")
+
+    return response
 
 
-def _movement(previous: float, current: float) -> float:
-    if previous <= 0:
-        return 0.0
+def _movement(previous: float, current: float):
+    if (
+        not _is_valid_positive_number(previous)
+        or not _is_valid_positive_number(current)
+    ):
+        return None
 
-    return ((current - previous) / previous) * 100.0
+    movement = ((float(current) - float(previous)) / float(previous)) * 100.0
+
+    return movement if math.isfinite(movement) else None
 
 
 def observe_selected_candidates(
@@ -76,8 +107,56 @@ def observe_selected_candidates(
     review_premium: float = DEFAULT_REVIEW_PREMIUM,
 ) -> Dict[str, Any]:
 
-    if selection_result.get("Status") != (
-        "DISCOVERY_CANDIDATE_SELECTION_COMPLETE"
+    def integrity_result(
+        status: str,
+        reason: str,
+        initial_nifty=None,
+        history=None,
+        completed_cycles=0,
+        valid_observations=0,
+        coverage=None,
+        issues=None,
+        early_candidates=None,
+    ):
+        history = history if history is not None else []
+        issues = issues if issues is not None else []
+        coverage = coverage if coverage is not None else {}
+        early_candidates = (
+            early_candidates if early_candidates is not None else []
+        )
+
+        return {
+            "Status": status,
+            "Reason": reason,
+            "Initial NIFTY Spot": initial_nifty,
+            "Candidates Observed": len(candidates) if isinstance(
+                candidates, list
+            ) else 0,
+            "Observation Count": len(history),
+            "Observation History": history,
+            "Expected Observation Cycles": observation_count,
+            "Completed Observation Cycles": completed_cycles,
+            "Expected Candidate Observations": (
+                len(candidates) * observation_count
+                if isinstance(candidates, list) else 0
+            ),
+            "Valid Candidate Observations": valid_observations,
+            "Candidate Coverage": coverage,
+            "Observation Integrity": (
+                "COMPLETE" if status == "EARLY_ENTRY_OBSERVATION_COMPLETE"
+                else "INCOMPLETE"
+            ),
+            "Observation Integrity Issues": issues,
+            "Early Entry Candidates": early_candidates,
+            "Review Premium": review_premium,
+            "Live Order": False,
+            "Paper Trade": False,
+        }
+
+    if (
+        not isinstance(selection_result, dict)
+        or selection_result.get("Status")
+        != "DISCOVERY_CANDIDATE_SELECTION_COMPLETE"
     ):
         return {
             "Status": "EARLY_ENTRY_OBSERVATION_REJECTED",
@@ -86,20 +165,68 @@ def observe_selected_candidates(
             "Paper Trade": False,
         }
 
-    candidates = selection_result.get(
-        "Selected Candidates",
-        [],
-    )
+    candidates = selection_result.get("Selected Candidates")
 
-    if not candidates:
+    if (
+        isinstance(observation_count, bool)
+        or not isinstance(observation_count, int)
+        or observation_count < 2
+        or isinstance(interval_seconds, bool)
+        or not isinstance(interval_seconds, (int, float))
+        or not _is_valid_positive_number(review_premium)
+    ):
         return {
-            "Status": "EARLY_ENTRY_OBSERVATION_COMPLETE",
-            "Observation Count": 0,
-            "Candidates Observed": 0,
-            "Early Entry Candidates": [],
+            "Status": "EARLY_ENTRY_OBSERVATION_REJECTED",
+            "Reason": "Invalid observation settings.",
             "Live Order": False,
             "Paper Trade": False,
         }
+
+    try:
+        interval_seconds = float(interval_seconds)
+        review_premium = float(review_premium)
+    except (TypeError, ValueError, OverflowError):
+        return {
+            "Status": "EARLY_ENTRY_OBSERVATION_REJECTED",
+            "Reason": "Invalid observation settings.",
+            "Live Order": False,
+            "Paper Trade": False,
+        }
+
+    if not math.isfinite(interval_seconds) or interval_seconds < 0:
+        return {
+            "Status": "EARLY_ENTRY_OBSERVATION_REJECTED",
+            "Reason": "Invalid observation interval.",
+            "Live Order": False,
+            "Paper Trade": False,
+        }
+
+    if not isinstance(candidates, list) or not candidates:
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "Selected candidate list is empty or invalid.",
+            issues=["Selected candidate list is empty or invalid."],
+        )
+
+    symbols = [
+        item.get("Trading Symbol") if isinstance(item, dict) else None
+        for item in candidates
+    ]
+
+    if (
+        any(
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or symbol != symbol.strip()
+            for symbol in symbols
+        )
+        or len(set(symbols)) != len(symbols)
+    ):
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_REJECTED",
+            "Selected candidates contain invalid or duplicate symbols.",
+            issues=["Invalid or duplicate candidate symbols."],
+        )
 
     print()
     print("=" * 70)
@@ -113,57 +240,119 @@ def observe_selected_candidates(
     print("Live Order: False")
     print("Paper Trade: False")
 
+    issues = []
+    observation_history: List[List[Dict[str, Any]]] = []
     previous_prices: Dict[str, float] = {}
     previous_movements: Dict[str, float] = {}
-    observation_history: List[List[Dict[str, Any]]] = []
+    coverage = {symbol: 0 for symbol in symbols}
 
-    initial_nifty = _get_nifty_spot(kite)
+    expected_observations = len(candidates) * observation_count
+    valid_observations = 0
+    completed_cycles = 0
+
+    try:
+        initial_nifty = _get_nifty_spot(kite)
+    except Exception as exc:
+        issues.append(
+            f"Initial NIFTY reading failed: {type(exc).__name__}: {exc}"
+        )
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "Initial NIFTY baseline is unavailable.",
+            issues=issues,
+            coverage=coverage,
+        )
 
     print(f"Initial NIFTY Spot: {initial_nifty:.2f}")
 
     for cycle in range(1, observation_count + 1):
-
-        nifty_spot = _get_nifty_spot(kite)
-        quotes = _quote_candidates(kite, candidates)
-
+        cycle_issue_start = len(issues)
         cycle_results = []
 
-        nifty_move = _movement(
-            initial_nifty,
-            nifty_spot,
-        )
+        try:
+            nifty_spot = _get_nifty_spot(kite)
+            nifty_move = _movement(initial_nifty, nifty_spot)
 
-        for candidate in candidates:
+            if nifty_move is None or not math.isfinite(nifty_move):
+                raise RuntimeError("NIFTY session movement is invalid.")
 
-            symbol = candidate["Trading Symbol"]
-            key = f"NFO:{symbol}"
+            nifty_valid = True
+        except Exception as exc:
+            nifty_spot = None
+            nifty_move = None
+            nifty_valid = False
+            issues.append(
+                f"Cycle {cycle}: NIFTY reading failed: "
+                f"{type(exc).__name__}: {exc}"
+            )
 
-            quote = quotes.get(key, {})
-            price = quote.get("last_price")
+        try:
+            quotes = _quote_candidates(kite, candidates)
+            quotes_valid = isinstance(quotes, dict)
+        except Exception as exc:
+            quotes = {}
+            quotes_valid = False
+            issues.append(
+                f"Cycle {cycle}: option quote request failed: "
+                f"{type(exc).__name__}: {exc}"
+            )
 
-            if price is None:
-                continue
+        if not quotes_valid:
+            issues.append(
+                f"Cycle {cycle}: option quote response is invalid."
+            )
 
-            price = float(price)
+        if nifty_valid and quotes_valid:
+            for candidate in candidates:
+                symbol = candidate["Trading Symbol"]
+                key = f"NFO:{symbol}"
+                quote = quotes.get(key)
 
-            previous = previous_prices.get(symbol)
+                if not isinstance(quote, dict):
+                    issues.append(
+                        f"Cycle {cycle}: missing quote for {symbol}."
+                    )
+                    continue
 
-            move = None
-            acceleration = None
+                price_value = quote.get("last_price")
 
-            if previous is not None:
-                move = _movement(previous, price)
+                if not _is_valid_positive_number(price_value):
+                    issues.append(
+                        f"Cycle {cycle}: invalid price for {symbol}."
+                    )
+                    continue
 
-                old_move = previous_movements.get(symbol)
+                price = float(price_value)
+                previous = previous_prices.get(symbol)
 
-                if old_move is not None:
-                    acceleration = move - old_move
+                move = None
+                acceleration = None
 
-            volume = quote.get("volume")
-            oi = quote.get("oi")
+                if previous is not None:
+                    move = _movement(previous, price)
 
-            cycle_results.append(
-                {
+                    if move is None or not math.isfinite(move):
+                        issues.append(
+                            f"Cycle {cycle}: invalid movement for {symbol}."
+                        )
+                        continue
+
+                    old_move = previous_movements.get(symbol)
+
+                    if old_move is not None:
+                        acceleration = move - old_move
+
+                        if not math.isfinite(acceleration):
+                            issues.append(
+                                f"Cycle {cycle}: invalid acceleration "
+                                f"for {symbol}."
+                            )
+                            continue
+
+                volume = quote.get("volume")
+                oi = quote.get("oi")
+
+                cycle_results.append({
                     "Trading Symbol": symbol,
                     "Option Type": candidate.get("Option Type"),
                     "Expiry": candidate.get("Expiry"),
@@ -184,13 +373,24 @@ def observe_selected_candidates(
                     "Observation Timestamp": _now_ist().isoformat(),
                     "Live Order": False,
                     "Paper Trade": False,
-                }
-            )
+                })
 
-            previous_prices[symbol] = price
+                previous_prices[symbol] = price
+                coverage[symbol] += 1
+                valid_observations += 1
 
-            if move is not None:
-                previous_movements[symbol] = move
+                if move is not None:
+                    previous_movements[symbol] = move
+
+        cycle_complete = (
+            nifty_valid
+            and quotes_valid
+            and len(cycle_results) == len(candidates)
+            and len(issues) == cycle_issue_start
+        )
+
+        if cycle_complete:
+            completed_cycles += 1
 
         observation_history.append(cycle_results)
 
@@ -199,10 +399,14 @@ def observe_selected_candidates(
             f"Observation {cycle}/{observation_count}: "
             f"{len(cycle_results)}/{len(candidates)}"
         )
-        print(
-            f"NIFTY: {nifty_spot:.2f} "
-            f"({nifty_move:+.2f}% from observation start)"
-        )
+
+        if nifty_valid:
+            print(
+                f"NIFTY: {nifty_spot:.2f} "
+                f"({nifty_move:+.2f}% from observation start)"
+            )
+        else:
+            print("NIFTY: INVALID — cycle incomplete")
 
         ranked = sorted(
             cycle_results,
@@ -219,19 +423,16 @@ def observe_selected_candidates(
             print(
                 f"  {item['Trading Symbol']} | "
                 f"Price={item['Latest Price']:.2f} | "
-                f"Move="
-                f"{move:.2f}%"
+                f"Move={move:.2f}%"
                 if move is not None
                 else
                 f"  {item['Trading Symbol']} | "
-                f"Price={item['Latest Price']:.2f} | "
-                f"Move=N/A",
+                f"Price={item['Latest Price']:.2f} | Move=N/A",
                 end="",
             )
 
             print(
-                f" | Acc="
-                f"{accel:.2f}"
+                f" | Acc={accel:.2f}"
                 if accel is not None
                 else " | Acc=N/A"
             )
@@ -239,67 +440,65 @@ def observe_selected_candidates(
         if cycle < observation_count:
             time.sleep(interval_seconds)
 
-    # ---------------------------------------------------------
-    # Final early-entry observation gate
-    # ---------------------------------------------------------
+    integrity_complete = (
+        completed_cycles == observation_count
+        and valid_observations == expected_observations
+        and all(
+            coverage[symbol] == observation_count
+            for symbol in symbols
+        )
+        and not issues
+    )
 
-    final = observation_history[-1] if observation_history else []
+    if not integrity_complete:
+        print()
+        print("=" * 70)
+        print("V21.2.23.2 OBSERVATION INCOMPLETE")
+        print("=" * 70)
+        print(f"Completed cycles: {completed_cycles}/{observation_count}")
+        print(
+            f"Valid candidate observations: "
+            f"{valid_observations}/{expected_observations}"
+        )
+        print("Early Entry Candidates: 0")
+        print("Incomplete evidence cannot proceed to entry qualification.")
 
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "One or more expected observations were missing or invalid.",
+            initial_nifty=initial_nifty,
+            history=observation_history,
+            completed_cycles=completed_cycles,
+            valid_observations=valid_observations,
+            coverage=coverage,
+            issues=issues,
+        )
+
+    final = observation_history[-1]
     early_candidates = []
 
     for item in final:
-
         symbol = item["Trading Symbol"]
-
-        price = item.get("Latest Price")
+        price = item["Latest Price"]
         movement = item.get("Movement %")
         acceleration = item.get("Acceleration")
 
-        # Find first observation for the same symbol.
-        first_price = None
-
-        for observation in observation_history:
-            for historical in observation:
-                if historical["Trading Symbol"] == symbol:
-                    first_price = historical["Latest Price"]
-                    break
-
-            if first_price is not None:
-                break
-
-        total_move = None
-
-        if first_price and first_price > 0:
-            total_move = _movement(
-                first_price,
-                price,
+        first_price = observation_history[0][
+            next(
+                index for index, record in enumerate(observation_history[0])
+                if record["Trading Symbol"] == symbol
             )
+        ]["Latest Price"]
 
-        # -----------------------------------------------------
-        # JKJ standard early-entry conditions.
-        #
-        # Premium is NOT a qualification condition.
-        # Every option must meet the same movement standard.
-        # -----------------------------------------------------
+        total_move = _movement(first_price, price)
 
-        positive_total_move = (
-            total_move is not None and total_move > 0
-        )
-
-        positive_latest_move = (
-            movement is not None and movement > 0
-        )
-
+        positive_total_move = total_move is not None and total_move > 0
+        positive_latest_move = movement is not None and movement > 0
         positive_acceleration = (
             acceleration is not None and acceleration > 0
         )
 
-        # We do not hard-code CE/PE interpretation here.
-        # Underlying confirmation is handled by V21.2.23.3.
-        underlying_move = item.get(
-            "NIFTY Session Movement %",
-            0.0,
-        )
+        underlying_move = item["NIFTY Session Movement %"]
 
         if (
             positive_total_move
@@ -307,14 +506,12 @@ def observe_selected_candidates(
             and positive_acceleration
         ):
             status = "EARLY_ENTRY_CANDIDATE"
-
         elif (
             positive_total_move
             or positive_latest_move
             or positive_acceleration
         ):
             status = "DEVELOPING_BUT_NOT_ENTRY_READY"
-
         else:
             status = "NOT_DEVELOPING"
 
@@ -342,24 +539,16 @@ def observe_selected_candidates(
     print("=" * 70)
     print("V21.2.23.2 EARLY ENTRY OBSERVATION RESULT")
     print("=" * 70)
+    print(f"Early Entry Candidates: {len(early_candidates)}")
 
-    print(
-        f"Early Entry Candidates: "
-        f"{len(early_candidates)}"
-    )
-
-    for rank, item in enumerate(
-        early_candidates[:10],
-        start=1,
-    ):
+    for rank, item in enumerate(early_candidates[:10], start=1):
         print(
-            f"{rank:02d}. "
-            f"{item['Trading Symbol']} | "
+            f"{rank:02d}. {item['Trading Symbol']} | "
             f"Price={item['Latest Price']:.2f} | "
-            f"Move={item.get('Total Observation Movement %', 0.0):.2f}% | "
-            f"Last Move={item.get('Movement %', 0.0):.2f}% | "
-            f"Acceleration={item.get('Acceleration', 0.0):.2f} | "
-            f"NIFTY={item.get('NIFTY Session Movement %', 0.0):+.2f}%"
+            f"Move={item['Total Observation Movement %']:.2f}% | "
+            f"Last Move={item['Movement %']:.2f}% | "
+            f"Acceleration={item['Acceleration']:.2f} | "
+            f"NIFTY={item['NIFTY Session Movement %']:+.2f}%"
         )
 
     print()
@@ -370,15 +559,14 @@ def observe_selected_candidates(
     print("No position sizing was performed.")
     print("No stop or target was generated.")
 
-    return {
-        "Status": "EARLY_ENTRY_OBSERVATION_COMPLETE",
-        "Initial NIFTY Spot": initial_nifty,
-        "Candidates Observed": len(candidates),
-        "Observation Count": len(observation_history),
-        "Observation History": observation_history,
-        "Early Entry Candidates": early_candidates,
-        "Review Premium": review_premium,
-        "Next Stage": "EVIDENCE / ENTRY QUALIFICATION",
-        "Live Order": False,
-        "Paper Trade": False,
-    }
+    return integrity_result(
+        "EARLY_ENTRY_OBSERVATION_COMPLETE",
+        "All expected observation cycles and candidate quotes are valid.",
+        initial_nifty=initial_nifty,
+        history=observation_history,
+        completed_cycles=completed_cycles,
+        valid_observations=valid_observations,
+        coverage=coverage,
+        issues=issues,
+        early_candidates=early_candidates,
+    )

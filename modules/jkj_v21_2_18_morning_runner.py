@@ -15,11 +15,17 @@ from modules.nifty_option_v21_2_18_baseline_store import (
 from modules.nifty_option_v21_2_pre_market_controller import (
     evaluate_pre_market_controller,
 )
+from modules.jkj_v21_2_21_early_momentum_paper_runner import (
+    run_early_momentum_paper_runner,
+)
+from modules.jkj_equity_intraday_cycle import (
+    run_equity_intraday_cycle,
+)
 
 IST = ZoneInfo("Asia/Kolkata")
 PRE_MARKET_START = time(9, 0)
 PREPARE_CUTOFF = time(9, 10)
-CAPTURE_START = time(9, 15, 0)
+CAPTURE_START = time(9, 14, 30)
 PREFERRED_START = time(9, 15)
 CAPTURE_END = time(9, 16)
 
@@ -158,6 +164,7 @@ def run_morning_runner(kite=None):
     now = datetime.now(IST)
     available, reason = validate_stored_baseline(now)
     action = get_runner_action(now, available)
+    prep = None
 
     print("=" * 64)
     print("JKJ V21.2.18 MORNING RUNNER")
@@ -285,7 +292,14 @@ def run_morning_runner(kite=None):
     print("Invoking daily orchestrator once...")
     try:
         result = run_v21_2_18_daily_orchestrator(
-            window_seconds=60, interval_seconds=15, kite=kite
+            window_seconds=60,
+            interval_seconds=15,
+            kite=kite,
+            instruments=(
+                prep.get("NFO Instrument Data")
+                if isinstance(prep, dict)
+                else None
+            ),
         )
     except Exception as exc:
         reason = f"Daily orchestrator failed: {type(exc).__name__}: {exc}"
@@ -315,9 +329,104 @@ def run_morning_runner(kite=None):
     else:
         print("Save result: Not returned; capture may not have completed.")
 
-    print("Live Order: False | Paper Trade: False")
+    if status != "BASELINE_CONFIRMED":
+        print("Early Momentum Paper Runner: NOT STARTED")
+        print("Reason: 09:15 baseline is not confirmed.")
+        return _result(status, Reason=why, Orchestrator_Result=result)
 
-    return _result(status, Reason=why, Orchestrator_Result=result)
+    # ------------------------------------------------------------
+    # Equity intraday qualification cycle
+    # ------------------------------------------------------------
+    # Deliberately kept outside the NIFTY/options 15-second
+    # observation loop. This is observation/qualification only.
+    print("=" * 64)
+    print("STARTING EQUITY INTRADAY CYCLE")
+    print("Live Order: False")
+    print("Paper Trade: False")
+
+    try:
+        equity_result = run_equity_intraday_cycle(kite=kite)
+    except Exception as exc:
+        equity_result = {
+            "Status": "EQUITY_CYCLE_FAILED",
+            "Reason": (
+                f"{type(exc).__name__}: {exc}"
+            ),
+            "Live Order": False,
+            "Paper Trade": False,
+        }
+        print("Equity cycle failed:", equity_result["Reason"])
+
+    print(
+        "Equity Intraday Cycle:",
+        equity_result.get("Status", "UNKNOWN"),
+    )
+
+    print(
+        "Equity Qualified Candidates:",
+        len(equity_result.get("Qualified Candidates", [])),
+    )
+
+    print(
+        "Equity Live Order:",
+        equity_result.get("Live Order", False),
+    )
+
+    print(
+        "Equity Paper Trade:",
+        equity_result.get("Paper Trade", False),
+    )
+
+    print("=" * 64)
+    print("STARTING EARLY MOMENTUM OBSERVATION RUNNER")
+    print("Automatic candidate discovery: ENABLED")
+    print("Manual Symbol: DISABLED")
+    print("Manual Quantity: DISABLED")
+    print("Manual Confirmation: DISABLED")
+    print("Live Order: False")
+
+    try:
+        early_paper_result = run_early_momentum_paper_runner(
+            kite=kite,
+        )
+    except Exception as exc:
+        reason = (
+            f"Early momentum paper runner failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        print("Status: EARLY_PAPER_RUNNER_FAILED")
+        print("Reason:", reason)
+        return _result(
+            status,
+            Reason=why,
+            Orchestrator_Result=result,
+            Early_Momentum_Paper_Runner_Result={
+                "Status": "EARLY_PAPER_RUNNER_FAILED",
+                "Reason": reason,
+                "Paper Trade": False,
+                "Live Order": False,
+            },
+        )
+
+    print(
+        "Early Momentum Paper Runner:",
+        early_paper_result.get("Status", "UNKNOWN"),
+    )
+    print(
+        "Early Paper Trade:",
+        early_paper_result.get("Paper Trade", False),
+    )
+    print(
+        "Early Live Order:",
+        early_paper_result.get("Live Order", False),
+    )
+
+    return _result(
+        status,
+        Reason=why,
+        Orchestrator_Result=result,
+        Early_Momentum_Paper_Runner_Result=early_paper_result,
+    )
 
 
 

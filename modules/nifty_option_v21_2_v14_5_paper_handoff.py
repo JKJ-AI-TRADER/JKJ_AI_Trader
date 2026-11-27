@@ -64,6 +64,7 @@ def create_v21_2_v14_5_paper_handoff(
     trade_id,
     quantity,
     entry_time=None,
+    instrument_token=None,
 ):
     """
     Convert one successful V21.2.17 contract into a controlled
@@ -125,6 +126,16 @@ def create_v21_2_v14_5_paper_handoff(
         return _blocked(
             "Quantity must be a positive integer",
             "V15_BOUNDARY",
+        )
+
+    if instrument_token is not None and (
+        isinstance(instrument_token, bool)
+        or not isinstance(instrument_token, int)
+        or instrument_token <= 0
+    ):
+        return _blocked(
+            "Instrument Token must be a positive integer",
+            "V21.2.17",
         )
 
     # ---------------------------------------------------------
@@ -231,6 +242,9 @@ def create_v21_2_v14_5_paper_handoff(
         ],
     }
 
+    if instrument_token is not None:
+        target_data["Instrument Token"] = instrument_token
+
     # ---------------------------------------------------------
     # Step 4 — V14.5 Exit Qualification
     # ---------------------------------------------------------
@@ -315,6 +329,12 @@ def create_v21_2_v14_5_paper_handoff(
         "Option Type": exit_qualification[
             "Option Type"
         ],
+
+        **(
+            {"Instrument Token": exit_qualification["Instrument Token"]}
+            if "Instrument Token" in exit_qualification
+            else {}
+        ),
 
         "Entry Price": exit_qualification[
             "Entry Price"
@@ -429,6 +449,11 @@ def create_v21_2_v14_5_paper_handoff(
             "Trading Symbol"
         ],
         "Quantity": quantity,
+        **(
+            {"Instrument Token": exit_qualification["Instrument Token"]}
+            if "Instrument Token" in exit_qualification
+            else {}
+        ),
         "Entry Price": exit_qualification[
             "Entry Price"
         ],

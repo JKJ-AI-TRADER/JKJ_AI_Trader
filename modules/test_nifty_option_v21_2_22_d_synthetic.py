@@ -13,8 +13,30 @@ def make_candidate(
     overall,
     latest,
 ):
+    option_type = symbol[-2:]
+    if option_type not in {"CE", "PE"}:
+        raise ValueError(f"Invalid synthetic option symbol: {symbol}")
+
+    strike_text = symbol[:-2].rsplit("_", 1)[-1]
+    if not strike_text.isdigit():
+        raise ValueError(f"Cannot extract synthetic strike: {symbol}")
+
+    strike = int(strike_text)
+    instrument_token = 700000 + (strike * 2) + (1 if option_type == "PE" else 0)
+
     return {
         "Trading Symbol": symbol,
+        "Underlying": "NIFTY",
+        "Exchange": "NFO",
+        "Instrument Token": instrument_token,
+        "Expiry": "2026-11-27",
+        "Strike": strike,
+        "Option Type": option_type,
+        "Status": "EVIDENCE_RECONCILIATION_COMPLETE",
+        "Reconciliation": "PERSISTENCE_SUPPORTED",
+        "Observation Count": 4,
+        "Live Order": False,
+        "Paper Trade": False,
         "Lifecycle State": lifecycle,
         "Qualification": qualification,
         "V12.6 Persistence": persistence,

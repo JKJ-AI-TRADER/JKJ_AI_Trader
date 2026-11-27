@@ -34,6 +34,8 @@ Important:
 
 from __future__ import annotations
 
+from datetime import datetime
+import math
 from typing import Any, Dict, List
 
 from modules.nifty_option_v21_2_18_5_3_intraday_observation_store import (
@@ -57,76 +59,263 @@ PAPER_TRADE = False
 def _safe_list(value: Any) -> List[Dict[str, Any]]:
     if not isinstance(value, list):
         return []
+    return [item for item in value if isinstance(item, dict)]
 
-    return [
-        item
-        for item in value
-        if isinstance(item, dict)
-    ]
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _positive_price(value: Any) -> float | None:
+    number = _finite_number(value)
+    return number if number is not None and number > 0 else None
+
+
+def _valid_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def _valid_count(value: Any, minimum: int = 0) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= minimum
+    )
+
+
+def _reject(reason: str) -> Dict[str, Any]:
+    return {
+        "Status": "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
+        "Reason": reason,
+        "Live Order": LIVE_ORDER,
+        "Paper Trade": PAPER_TRADE,
+    }
+
+
+def _validate_observation_integrity(
+    result: Dict[str, Any],
+) -> tuple[bool, str, set[str]]:
+    if not isinstance(result, dict):
+        return False, "Invalid V21.2.23.2 result.", set()
+
+    if result.get("Status") != "EARLY_ENTRY_OBSERVATION_COMPLETE":
+        return False, "Early-entry observation did not complete.", set()
+
+    if result.get("Observation Integrity") != "COMPLETE":
+        return False, "Observation integrity is not COMPLETE.", set()
+
+    issues = result.get("Observation Integrity Issues")
+    if not isinstance(issues, list) or issues:
+        return False, "Observation integrity issues are missing or present.", set()
+
+    history = result.get("Observation History")
+    coverage = result.get("Candidate Coverage")
+
+    if not isinstance(history, list) or not isinstance(coverage, dict):
+        return False, "Observation history or candidate coverage is invalid.", set()
+
+    expected_cycles = result.get("Expected Observation Cycles")
+    completed_cycles = result.get("Completed Observation Cycles")
+    observation_count = result.get("Observation Count")
+    expected_observations = result.get("Expected Candidate Observations")
+    valid_observations = result.get("Valid Candidate Observations")
+
+    if not _valid_count(expected_cycles, 2):
+        return False, "Expected observation cycle count is invalid.", set()
+    if completed_cycles != expected_cycles or not _valid_count(completed_cycles, 2):
+        return False, "Completed observation cycle count does not match expectation.", set()
+    if len(history) != expected_cycles or observation_count != expected_cycles:
+        return False, "Observation history length/count does not match expectation.", set()
+    if not _valid_count(expected_observations, 1):
+        return False, "Expected candidate observation count is invalid.", set()
+    if valid_observations != expected_observations:
+        return False, "Valid candidate observation count does not match expectation.", set()
+
+    symbols = set(coverage)
+    if not symbols or any(
+        not isinstance(symbol, str) or not symbol or symbol.strip() != symbol
+        for symbol in symbols
+    ):
+        return False, "Candidate coverage contains invalid symbols.", set()
+
+    if expected_observations != expected_cycles * len(symbols):
+        return False, "Expected observations do not match cycle and candidate counts.", set()
+
+    for symbol, count in coverage.items():
+        if not _valid_count(count, 1) or count != expected_cycles:
+            return False, f"Candidate coverage mismatch for {symbol}.", set()
+
+    actual_count = 0
+    timestamps_by_symbol = {symbol: [] for symbol in symbols}
+
+    for cycle_number, cycle in enumerate(history, start=1):
+        if not isinstance(cycle, list) or len(cycle) != len(symbols):
+            return False, f"Observation cycle {cycle_number} is incomplete.", set()
+
+        cycle_symbols = set()
+
+        for observation in cycle:
+            if not isinstance(observation, dict):
+                return False, f"Invalid record in observation cycle {cycle_number}.", set()
+
+            symbol = observation.get("Trading Symbol")
+            if not isinstance(symbol, str) or symbol not in symbols:
+                return False, f"Unexpected symbol in observation cycle {cycle_number}.", set()
+            if symbol in cycle_symbols:
+                return False, f"Duplicate symbol {symbol} in observation cycle {cycle_number}.", set()
+            cycle_symbols.add(symbol)
+
+            if observation.get("Observation Number") != cycle_number:
+                return False, f"Observation number mismatch for {symbol}.", set()
+            if _positive_price(observation.get("Latest Price")) is None:
+                return False, f"Invalid latest price for {symbol}.", set()
+            if _positive_price(observation.get("NIFTY Spot")) is None:
+                return False, f"Invalid NIFTY spot for {symbol}.", set()
+            if _finite_number(observation.get("NIFTY Session Movement %")) is None:
+                return False, f"Invalid NIFTY movement for {symbol}.", set()
+
+            timestamp = observation.get("Observation Timestamp")
+            if not _valid_timestamp(timestamp):
+                return False, f"Invalid observation timestamp for {symbol}.", set()
+
+            timestamps_by_symbol[symbol].append(
+                datetime.fromisoformat(timestamp)
+            )
+            actual_count += 1
+
+        if cycle_symbols != symbols:
+            return False, f"Candidate coverage incomplete in cycle {cycle_number}.", set()
+
+    if actual_count != expected_observations or actual_count != valid_observations:
+        return False, "Actual observation count does not match integrity metadata.", set()
+
+    for symbol, timestamps in timestamps_by_symbol.items():
+        awareness = {timestamp.utcoffset() is not None for timestamp in timestamps}
+        if len(awareness) > 1:
+            return False, f"Mixed timezone-aware and naive timestamps for {symbol}.", set()
+
+        try:
+            if any(
+                current <= previous
+                for previous, current in zip(timestamps, timestamps[1:])
+            ):
+                return False, f"Observation timestamps are not strictly increasing for {symbol}.", set()
+        except (TypeError, ValueError, OverflowError):
+            return False, f"Invalid timestamp sequence for {symbol}.", set()
+
+    early_candidates = result.get("Early Entry Candidates")
+    if not isinstance(early_candidates, list):
+        return False, "Early-entry candidate list is invalid.", set()
+
+    early_symbols = []
+    for candidate in early_candidates:
+        if not isinstance(candidate, dict):
+            return False, "Invalid early-entry candidate record.", set()
+        symbol = candidate.get("Trading Symbol")
+        if not isinstance(symbol, str) or symbol not in symbols:
+            return False, "Early-entry candidate is not present in observation history.", set()
+        early_symbols.append(symbol)
+
+    if len(early_symbols) != len(set(early_symbols)):
+        return False, "Duplicate early-entry candidate symbols.", set()
+
+    return True, "", symbols
+
+
+def _validate_confirmation(
+    confirmation: Any,
+    observed_symbols: set[str],
+    early_entry_result: Dict[str, Any],
+) -> tuple[bool, str, set[str]]:
+    if not isinstance(confirmation, dict):
+        return False, "V21.2.23.3 confirmation result is required.", set()
+
+    if confirmation.get("Status") != "UNDERLYING_CONFIRMATION_GATE_COMPLETE":
+        return False, "V21.2.23.3 confirmation gate was not complete.", set()
+
+    if confirmation.get("Observation Integrity") != "COMPLETE":
+        return False, "V21.2.23.3 observation integrity is not COMPLETE.", set()
+
+    if confirmation.get("Live Order") is not False or confirmation.get("Paper Trade") is not False:
+        return False, "Confirmation safety flags are invalid.", set()
+
+    confirmed = confirmation.get("Confirmed Candidates")
+    rejected = confirmation.get("Rejected Candidates")
+
+    if not isinstance(confirmed, list) or not isinstance(rejected, list):
+        return False, "Confirmation candidate lists are invalid.", set()
+
+    confirmed_count = confirmation.get("Confirmed Candidate Count")
+    rejected_count = confirmation.get("Rejected Candidate Count")
+
+    if not _valid_count(confirmed_count) or confirmed_count != len(confirmed):
+        return False, "Confirmed candidate count mismatch.", set()
+    if not _valid_count(rejected_count) or rejected_count != len(rejected):
+        return False, "Rejected candidate count mismatch.", set()
+
+    early_candidates = early_entry_result.get("Early Entry Candidates", [])
+    early_symbols = {
+        candidate["Trading Symbol"] for candidate in early_candidates
+    }
+
+    def extract_symbols(candidates: list) -> set[str] | None:
+        extracted = set()
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                return None
+            symbol = candidate.get("Trading Symbol")
+            if not isinstance(symbol, str) or not symbol or symbol.strip() != symbol:
+                return None
+            if symbol in extracted:
+                return None
+            extracted.add(symbol)
+        return extracted
+
+    confirmed_symbols = extract_symbols(confirmed)
+    rejected_symbols = extract_symbols(rejected)
+
+    if confirmed_symbols is None or rejected_symbols is None:
+        return False, "Confirmation contains invalid or duplicate symbols.", set()
+    if confirmed_symbols & rejected_symbols:
+        return False, "A candidate is both confirmed and rejected.", set()
+    if confirmed_symbols | rejected_symbols != early_symbols:
+        return False, "Confirmed/rejected candidates do not reconcile to early-entry candidates.", set()
+    if not confirmed_symbols.issubset(observed_symbols):
+        return False, "A confirmed symbol is absent from observation history.", set()
+
+    return True, "", confirmed_symbols
 
 
 def _extract_observations(
     early_entry_result: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
-    """
-    Extract V21.2.23.2 observation records.
+    history = early_entry_result.get("Observation History", [])
+    return [
+        observation
+        for cycle in history
+        for observation in cycle
+    ]
 
-    V21.2.23.2 stores detailed records under
-    "Observation History" as one list per observation cycle.
-    Flatten those real records for the existing JKJ observation
-    store. No observations are invented or reconstructed.
-    """
-
-    if not isinstance(early_entry_result, dict):
-        return []
-
-    observation_history = early_entry_result.get(
-        "Observation History",
-        [],
-    )
-
-    if not isinstance(observation_history, list):
-        return []
-
-    observations: List[Dict[str, Any]] = []
-
-    for cycle in observation_history:
-        if not isinstance(cycle, list):
-            continue
-
-        for observation in cycle:
-            if isinstance(observation, dict):
-                observations.append(observation)
-
-    return observations
 
 def _confirmed_symbols(
     confirmation_result: Dict[str, Any],
 ) -> set[str]:
-    """
-    Return symbols explicitly confirmed by V21.2.23.3.
-
-    Confirmation is used only as a promotion restriction.
-    It does NOT become a lifecycle state.
-    """
-
-    if not isinstance(confirmation_result, dict):
-        return set()
-
-    confirmed = confirmation_result.get(
-        "Confirmed Candidates",
-        [],
-    )
-
-    symbols: set[str] = set()
-
-    for candidate in _safe_list(confirmed):
-        symbol = candidate.get("Trading Symbol")
-
-        if symbol:
-            symbols.add(str(symbol))
-
-    return symbols
+    return {
+        candidate["Trading Symbol"]
+        for candidate in confirmation_result["Confirmed Candidates"]
+    }
 
 
 def _build_scan_result(
@@ -176,161 +365,69 @@ def adapt_discovery_to_lifecycle(
     confirmation_result: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """
-    Adapt V21.2.23 observation history into the existing
-    V21.2.19 lifecycle-analysis contract.
-
-    Confirmation result is optional.
-
-    When supplied, only candidates explicitly confirmed by
-    V21.2.23.3 are promoted into the lifecycle observation path.
-
-    The lifecycle engine itself remains authoritative.
+    Fail-closed adapter from complete V21.2.23 evidence
+    through the existing observation store and lifecycle engine.
     """
 
-    if not isinstance(early_entry_result, dict):
-        return {
-            "Status": "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
-            "Reason": "Invalid V21.2.23.2 result.",
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
-
-    # Preserve the original V21.2.23 observation-cycle
-    # timestamps. Do NOT flatten all cycles into one scan,
-    # because record_scan_observations() assigns one timestamp
-    # to every item in a scan.
-    observation_history = early_entry_result.get(
-        "Observation History",
-        [],
+    valid, reason, observed_symbols = _validate_observation_integrity(
+        early_entry_result
     )
+    if not valid:
+        return _reject(reason)
 
-    if not isinstance(observation_history, list):
-        observation_history = []
+    valid, reason, allowed_symbols = _validate_confirmation(
+        confirmation_result,
+        observed_symbols,
+        early_entry_result,
+    )
+    if not valid:
+        return _reject(reason)
 
-    observation_cycles: List[List[Dict[str, Any]]] = []
+    if not allowed_symbols:
+        return _reject("No candidates were confirmed for lifecycle observation.")
 
-    for cycle in observation_history:
-        if not isinstance(cycle, list):
-            continue
-
-        valid_cycle = [
-            item
-            for item in cycle
-            if isinstance(item, dict)
-            and item.get("Trading Symbol")
-            and item.get("Latest Price") is not None
+    observation_history = early_entry_result["Observation History"]
+    observation_cycles = [
+        [
+            observation
+            for observation in cycle
+            if observation["Trading Symbol"] in allowed_symbols
         ]
-
-        if valid_cycle:
-            observation_cycles.append(valid_cycle)
-
-    if not observation_cycles:
-        return {
-            "Status": "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
-            "Reason": "No V21.2.23 observations available.",
-            "Observation Count": 0,
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
-
-    allowed_symbols = None
-
-    if confirmation_result is not None:
-
-        if not isinstance(
-            confirmation_result,
-            dict,
-        ):
-            return {
-                "Status": "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
-                "Reason": "Invalid V21.2.23.3 confirmation result.",
-                "Live Order": LIVE_ORDER,
-                "Paper Trade": PAPER_TRADE,
-            }
-
-        if (
-            confirmation_result.get("Status")
-            != "UNDERLYING_CONFIRMATION_GATE_COMPLETE"
-        ):
-            return {
-                "Status": "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
-                "Reason": (
-                    "V21.2.23.3 confirmation gate "
-                    "was not complete."
-                ),
-                "Live Order": LIVE_ORDER,
-                "Paper Trade": PAPER_TRADE,
-            }
-
-        allowed_symbols = _confirmed_symbols(
-            confirmation_result
-        )
+        for cycle in observation_history
+    ]
 
     store = create_intraday_observation_store()
-
     store_results = []
 
     for cycle in observation_cycles:
-        scan_result = _build_scan_result(
-            cycle,
-            allowed_symbols,
-        )
+        scan_result = _build_scan_result(cycle, allowed_symbols)
 
         if not scan_result.get("Results"):
-            continue
+            return _reject("A confirmed observation cycle became empty.")
 
-        # The shared observation store assigns one fresh timestamp
-        # to a scan. For V21.2.23.2 we already have genuine
-        # observation timestamps, so restore those timestamps
-        # immediately after recording the cycle.
         original_timestamps = {
-            str(item.get("Trading Symbol")): item.get(
-                "Observation Timestamp"
-            )
-            for item in scan_result.get("Results", [])
-            if item.get("Trading Symbol")
-            and item.get("Observation Timestamp")
+            item["Trading Symbol"]: item["Observation Timestamp"]
+            for item in scan_result["Results"]
         }
 
-        store_result = record_scan_observations(
-            store,
-            scan_result,
-        )
+        store_result = record_scan_observations(store, scan_result)
 
         for symbol, timestamp in original_timestamps.items():
-            if (
-                symbol in store
-                and store[symbol]
-                and timestamp
-            ):
-                store[symbol][-1]["Observation Timestamp"] = (
-                    timestamp
-                )
+            if symbol not in store or not store[symbol]:
+                return _reject(f"Observation store failed to record {symbol}.")
+            store[symbol][-1]["Observation Timestamp"] = timestamp
 
         store_results.append(store_result)
 
-    if not store:
-        return {
-            "Status": "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
-            "Reason": (
-                "No valid observations remained after "
-                "adapter filtering."
-            ),
-            "Store Results": store_results,
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
+    if not store or any(
+        len(store.get(symbol, [])) != len(observation_cycles)
+        for symbol in allowed_symbols
+    ):
+        return _reject("Stored confirmed observation history is incomplete.")
 
-    # IMPORTANT:
-    # Existing JKJ movement mathematics is reused here.
-    # No velocity/acceleration calculations are duplicated.
     analysis = analyze_intraday_store(store)
 
     lifecycle_store: Dict[str, Dict[str, Any]] = {}
-
-    # IMPORTANT:
-    # Existing V21.2.19 lifecycle engine decides the lifecycle state.
-    # This adapter does not assign PERSISTING/STRENGTHENING/etc.
     lifecycle_store = update_candidate_lifecycle(
         lifecycle_store,
         analysis,
@@ -338,25 +435,15 @@ def adapt_discovery_to_lifecycle(
 
     return {
         "Status": "DISCOVERY_TO_LIFECYCLE_ADAPTER_COMPLETE",
-        "Observation Count": sum(
-            len(items)
-            for items in store.values()
-        ),
-        "Observation Cycle Count": len(
-            observation_cycles
-        ),
+        "Observation Count": sum(len(items) for items in store.values()),
+        "Observation Cycle Count": len(observation_cycles),
         "Tracked Symbols": len(store),
         "Analysis": analysis,
         "Observation Store": store,
         "Lifecycle Store": lifecycle_store,
-        "Confirmation Filter Applied": (
-            confirmation_result is not None
-        ),
-        "Confirmed Symbol Count": (
-            len(allowed_symbols)
-            if allowed_symbols is not None
-            else None
-        ),
+        "Confirmation Filter Applied": True,
+        "Confirmed Symbol Count": len(allowed_symbols),
+        "Store Results": store_results,
         "Source": (
             "V21.2.23.2/23.3 → Existing "
             "V21.2.18.5.3/5.4 → V21.2.19"
@@ -381,62 +468,56 @@ def _synthetic_test() -> None:
 
     early_entry_result = {
         "Status": "EARLY_ENTRY_OBSERVATION_COMPLETE",
-        "Observations": [
-            {
+        "Observation History": [
+            [{
                 "Trading Symbol": symbol,
                 "Option Type": "CE",
                 "Strike": 23000,
                 "Expiry": "2026-10-06",
                 "9:15 Price": 100.0,
-                "Latest Price": 100.0,
-                "Observation Timestamp":
-                    "2026-10-06T09:15:00",
-            },
-            {
-                "Trading Symbol": symbol,
-                "Option Type": "CE",
-                "Strike": 23000,
-                "Expiry": "2026-10-06",
-                "9:15 Price": 100.0,
-                "Latest Price": 101.0,
-                "Observation Timestamp":
-                    "2026-10-06T09:15:15",
-            },
-            {
-                "Trading Symbol": symbol,
-                "Option Type": "CE",
-                "Strike": 23000,
-                "Expiry": "2026-10-06",
-                "9:15 Price": 100.0,
-                "Latest Price": 103.0,
-                "Observation Timestamp":
-                    "2026-10-06T09:15:30",
-            },
-            {
-                "Trading Symbol": symbol,
-                "Option Type": "CE",
-                "Strike": 23000,
-                "Expiry": "2026-10-06",
-                "9:15 Price": 100.0,
-                "Latest Price": 106.0,
-                "Observation Timestamp":
-                    "2026-10-06T09:15:45",
-            },
+                "Latest Price": price,
+                "NIFTY Spot": 22697.45,
+                "NIFTY Session Movement %": 0.10,
+                "Observation Number": index,
+                "Observation Timestamp": timestamp,
+                "Live Order": False,
+                "Paper Trade": False,
+            }]
+            for index, (price, timestamp) in enumerate([
+                (100.0, "2026-10-06T09:15:00"),
+                (101.0, "2026-10-06T09:15:15"),
+                (103.0, "2026-10-06T09:15:30"),
+                (106.0, "2026-10-06T09:15:45"),
+            ], start=1)
         ],
+        "Observation Count": 4,
+        "Expected Observation Cycles": 4,
+        "Completed Observation Cycles": 4,
+        "Expected Candidate Observations": 4,
+        "Valid Candidate Observations": 4,
+        "Candidate Coverage": {symbol: 4},
+        "Observation Integrity": "COMPLETE",
+        "Observation Integrity Issues": [],
+        "Early Entry Candidates": [{
+            "Trading Symbol": symbol,
+            "Option Type": "CE",
+            "Total Observation Movement %": 6.0,
+            "NIFTY Session Movement %": 0.10,
+        }],
         "Live Order": False,
         "Paper Trade": False,
     }
 
     confirmation_result = {
-        "Status":
-            "UNDERLYING_CONFIRMATION_GATE_COMPLETE",
-        "Confirmed Candidates": [
-            {
-                "Trading Symbol": symbol,
-                "Option Type": "CE",
-            }
-        ],
+        "Status": "UNDERLYING_CONFIRMATION_GATE_COMPLETE",
+        "Observation Integrity": "COMPLETE",
+        "Confirmed Candidates": [{
+            "Trading Symbol": symbol,
+            "Option Type": "CE",
+        }],
         "Rejected Candidates": [],
+        "Confirmed Candidate Count": 1,
+        "Rejected Candidate Count": 0,
         "Live Order": False,
         "Paper Trade": False,
     }

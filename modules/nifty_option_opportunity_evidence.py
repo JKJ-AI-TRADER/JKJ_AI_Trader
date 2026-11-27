@@ -75,7 +75,7 @@ def evaluate_opportunity_evidence(momentum_context):
         ),
 
         "Open Interest Evidence": (
-            momentum_context.get("OI Evidence", False)
+            momentum_context.get("Open Interest Evidence", False)
         ),
 
         "NIFTY Movement Evidence": (

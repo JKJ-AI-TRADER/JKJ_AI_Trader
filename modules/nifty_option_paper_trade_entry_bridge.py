@@ -158,6 +158,17 @@ def prepare_paper_trade_entry(
             "Reason": "Trade ID is required",
         }
 
+    instrument_token = paper_trade_qualification.get("Instrument Token")
+    if "Instrument Token" in paper_trade_qualification and (
+        isinstance(instrument_token, bool)
+        or not isinstance(instrument_token, int)
+        or instrument_token <= 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": "Instrument Token must be a positive integer",
+        }
+
     validation_error = _validate_price_structure(
         paper_trade_qualification
     )
@@ -197,6 +208,12 @@ def prepare_paper_trade_entry(
         "Option Type": paper_trade_qualification[
             "Option Type"
         ],
+
+        **(
+            {"Instrument Token": instrument_token}
+            if "Instrument Token" in paper_trade_qualification
+            else {}
+        ),
 
         "Entry Price": paper_trade_qualification[
             "Entry Price"

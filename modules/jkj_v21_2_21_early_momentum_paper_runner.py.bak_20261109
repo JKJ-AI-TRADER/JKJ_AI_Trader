@@ -1,0 +1,168 @@
+from datetime import datetime
+import time as time_module
+from typing import Any, Dict
+from zoneinfo import ZoneInfo
+
+from modules.nifty_option_v21_2_21_automated_engine import run_v21_2_21_automated_engine
+from modules.nifty_option_v21_2_market_session import get_market_session_state
+
+IST = ZoneInfo("Asia/Kolkata")
+DEFAULT_INTERVAL_SECONDS = 15
+DEFAULT_MAX_OBSERVATIONS = 4
+DEFAULT_MAX_CYCLES = 400
+
+CONTINUE_STATUSES = {
+    "NO_DEVELOPING_CANDIDATES",
+    "NO_D1_AUTHORIZED_CANDIDATES",
+}
+
+
+def run_early_momentum_paper_runner(
+    kite=None,
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    max_observations: int = DEFAULT_MAX_OBSERVATIONS,
+    max_cycles: int = DEFAULT_MAX_CYCLES,
+) -> Dict[str, Any]:
+    if kite is None:
+        return {
+            "Status": "EARLY_PAPER_RUNNER_BLOCKED",
+            "Reason": "Authenticated Kite session is required.",
+            "Paper Trade": False,
+            "Live Order": False,
+        }
+
+    if not isinstance(interval_seconds, int) or isinstance(interval_seconds, bool) or interval_seconds < 1:
+        return {
+            "Status": "EARLY_PAPER_RUNNER_INVALID_INTERVAL",
+            "Reason": "interval_seconds must be a positive integer.",
+            "Paper Trade": False,
+            "Live Order": False,
+        }
+
+    if not isinstance(max_observations, int) or isinstance(max_observations, bool) or max_observations < 1:
+        return {
+            "Status": "EARLY_PAPER_RUNNER_INVALID_OBSERVATIONS",
+            "Reason": "max_observations must be a positive integer.",
+            "Paper Trade": False,
+            "Live Order": False,
+        }
+
+    if not isinstance(max_cycles, int) or isinstance(max_cycles, bool) or max_cycles < 1:
+        return {
+            "Status": "EARLY_PAPER_RUNNER_INVALID_MAX_CYCLES",
+            "Reason": "max_cycles must be a positive integer.",
+            "Paper Trade": False,
+            "Live Order": False,
+        }
+
+    print("=" * 75)
+    print("JKJ V21.2.21 EARLY MOMENTUM PAPER RUNNER")
+    print("=" * 75)
+    print("Mode: AUTOMATIC PAPER TRADE ONLY")
+    print("Manual Symbol: DISABLED")
+    print("Manual Quantity: DISABLED")
+    print("Manual Confirmation: DISABLED")
+    print("Live Order: False")
+    print(f"Observation Cycle: {max_observations} observations at {interval_seconds}s")
+    print(f"Maximum Qualification Cycles: {max_cycles}")
+
+    last_result = None
+
+    for cycle in range(1, max_cycles + 1):
+        now = datetime.now(IST)
+        market_session = get_market_session_state(current_time=now)
+
+        if not isinstance(market_session, dict):
+            return {
+                "Status": "EARLY_PAPER_RUNNER_SESSION_RESULT_INVALID",
+                "Reason": "Market-session result is invalid.",
+                "Cycles Completed": cycle - 1,
+                "Paper Trade": False,
+                "Live Order": False,
+            }
+
+        session_status = market_session.get("Status")
+
+        if session_status == "MARKET_CLOSED":
+            print("Early paper runner: MARKET_CLOSED")
+            return {
+                "Status": "EARLY_PAPER_RUNNER_MARKET_CLOSED",
+                "Cycles Completed": cycle - 1,
+                "Last Engine Result": last_result,
+                "Paper Trade": False,
+                "Live Order": False,
+            }
+
+        if session_status != "MARKET_SESSION":
+            print(f"Cycle {cycle}: market session not ready: {session_status}")
+            time_module.sleep(interval_seconds)
+            continue
+
+        print(f"EARLY PAPER QUALIFICATION CYCLE {cycle}/{max_cycles}")
+        print("IST:", now.isoformat(timespec="seconds"))
+
+        try:
+            result = run_v21_2_21_automated_engine(
+                interval_seconds=interval_seconds,
+                max_observations=max_observations,
+                current_time=now,
+                paper_trade_enabled=True,
+                paper_trade_symbol=None,
+                paper_trade_quantity=None,
+                paper_trade_id=None,
+            )
+        except Exception as exc:
+            print("Qualification cycle failed:", f"{type(exc).__name__}: {exc}")
+            return {
+                "Status": "EARLY_PAPER_RUNNER_ENGINE_ERROR",
+                "Reason": f"{type(exc).__name__}: {exc}",
+                "Cycle": cycle,
+                "Paper Trade": False,
+                "Live Order": False,
+            }
+
+        last_result = result
+        status = result.get("Status")
+        paper_trade = result.get("Paper Trade") is True
+        handoff = result.get("Paper Handoff Result") or {}
+        handoff_status = handoff.get("Status") if isinstance(handoff, dict) else None
+
+        print("Early cycle status:", status)
+        print("Paper Trade:", paper_trade)
+        print("Paper Handoff:", handoff_status or "NONE")
+        print("Live Order:", result.get("Live Order", False))
+
+        if paper_trade or handoff_status == "PAPER_HANDOFF_OPENED":
+            print("AUTOMATIC PAPER TRADE OPENED")
+            return {
+                "Status": "EARLY_PAPER_TRADE_OPENED",
+                "Cycle": cycle,
+                "Engine Status": status,
+                "Engine Result": result,
+                "Paper Trade": True,
+                "Live Order": False,
+            }
+
+        if status in CONTINUE_STATUSES:
+            print("No qualifying candidate yet; continuing observation.")
+            time_module.sleep(interval_seconds)
+            continue
+
+        print("Unexpected engine status; stopping fail-closed:", status)
+        return {
+            "Status": "EARLY_PAPER_RUNNER_STOPPED",
+            "Reason": f"Unexpected engine status: {status}",
+            "Cycle": cycle,
+            "Engine Result": result,
+            "Paper Trade": False,
+            "Live Order": False,
+        }
+
+    return {
+        "Status": "EARLY_PAPER_RUNNER_MAX_CYCLES_REACHED",
+        "Reason": "Maximum qualification-cycle safety limit reached.",
+        "Cycles Completed": max_cycles,
+        "Last Engine Result": last_result,
+        "Paper Trade": False,
+        "Live Order": False,
+    }

@@ -17,6 +17,8 @@ V9 does NOT:
 - modify the existing paper-trading engine
 """
 
+import math
+
 from modules.intraday_paper_trading import (
     open_paper_trade
 )
@@ -115,15 +117,45 @@ def open_option_paper_position(
 
     for field, value in numeric_values.items():
 
-        if not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
 
             return {
                 "Status": "INVALID",
                 "Decision": "NO TRADE",
                 "Reasons": [
-                    f"{field} must be numeric."
+                    f"{field} must be a numeric value, not a Boolean."
                 ]
             }
+
+        if not math.isfinite(value):
+
+            return {
+                "Status": "INVALID",
+                "Decision": "NO TRADE",
+                "Reasons": [
+                    f"{field} must be finite."
+                ]
+            }
+
+    try:
+        normalized_quantity = float(quantity)
+    except (TypeError, ValueError, OverflowError):
+        normalized_quantity = float("nan")
+
+    if (
+        not math.isfinite(normalized_quantity)
+        or not normalized_quantity.is_integer()
+        or normalized_quantity <= 0
+    ):
+        return {
+            "Status": "INVALID",
+            "Decision": "NO TRADE",
+            "Reasons": [
+                "Quantity must be a positive whole number."
+            ]
+        }
+
+    quantity = int(normalized_quantity)
 
     if entry_price <= 0:
 
@@ -135,15 +167,6 @@ def open_option_paper_position(
             ]
         }
 
-    if quantity <= 0:
-
-        return {
-            "Status": "INVALID",
-            "Decision": "NO TRADE",
-            "Reasons": [
-                "Quantity must be greater than zero."
-            ]
-        }
 
     if stop_loss_price >= entry_price:
 
@@ -189,6 +212,26 @@ def open_option_paper_position(
     # -----------------------------------------
     # 5. PAPER TRADE RESULT
     # -----------------------------------------
+
+    # Never report success unless a valid OPEN trade
+    # was actually returned by the paper-trade engine.
+    if (
+        not isinstance(trade, dict)
+        or trade.get("Status") != "OPEN"
+    ):
+        reason = (
+            trade.get("Reason", "Paper-trade engine did not return an OPEN trade.")
+            if isinstance(trade, dict)
+            else "Paper-trade engine returned an invalid result."
+        )
+
+        return {
+            "Status": "ERROR",
+            "Decision": "NO TRADE",
+            "Trading Symbol": trading_symbol,
+            "Paper Trade": trade,
+            "Reasons": [reason],
+        }
 
     return {
         "Status": "READY",

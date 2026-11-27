@@ -22,92 +22,97 @@ from modules.nifty_option_contract_selector import (
 )
 
 
-result = get_kite_session()
+def main():
+    result = get_kite_session()
 
-print(
-    "SESSION STATUS:",
-    result.get("Status")
-)
-
-if result.get("Kite"):
-
-    kite = result["Kite"]
-
-    instruments = kite.instruments(
-        "NFO"
+    print(
+        "SESSION STATUS:",
+        result.get("Status")
     )
 
-    nifty_spot = kite.ltp(
-        "NSE:NIFTY 50"
-    )["NSE:NIFTY 50"]["last_price"]
+    if result.get("Kite"):
 
-    nifty_options = [
-        item
-        for item in instruments
-        if item.get("name") == "NIFTY"
-        and item.get("instrument_type") in (
-            "CE",
-            "PE",
-        )
-    ]
+        kite = result["Kite"]
 
-    expiries = sorted({
-        item.get("expiry")
-        for item in nifty_options
-        if item.get("expiry")
-    })
-
-    if not expiries:
-
-        print(
-            "NO NIFTY EXPIRY FOUND"
+        instruments = kite.instruments(
+            "NFO"
         )
 
-    else:
+        nifty_spot = kite.ltp(
+            "NSE:NIFTY 50"
+        )["NSE:NIFTY 50"]["last_price"]
 
-        selected_expiry = expiries[0]
+        nifty_options = [
+            item
+            for item in instruments
+            if item.get("name") == "NIFTY"
+            and item.get("instrument_type") in (
+                "CE",
+                "PE",
+            )
+        ]
 
-        selection = select_nearby_contracts(
-            instruments=nifty_options,
-            nifty_spot=nifty_spot,
-            expiry=selected_expiry,
-            contracts_per_side=2,
-        )
+        expiries = sorted({
+            item.get("expiry")
+            for item in nifty_options
+            if item.get("expiry")
+        })
 
-        print(
-            "SELECTION STATUS:",
-            selection.get("Status")
-        )
-
-        print(
-            "NIFTY SPOT:",
-            selection.get("NIFTY Spot")
-        )
-
-        print(
-            "EXPIRY:",
-            selection.get("Expiry")
-        )
-
-        for contract in selection.get(
-            "Contracts",
-            [],
-        ):
+        if not expiries:
 
             print(
-                contract.get(
-                    "tradingsymbol"
-                ),
-                "|",
-                contract.get(
-                    "instrument_type"
-                ),
-                "| STRIKE:",
-                contract.get(
-                    "strike"
-                ),
-                "| TOKEN:",
-                contract.get(
-                    "instrument_token"
-                ),
+                "NO NIFTY EXPIRY FOUND"
             )
+
+        else:
+
+            selected_expiry = expiries[0]
+
+            selection = select_nearby_contracts(
+                instruments=nifty_options,
+                nifty_spot=nifty_spot,
+                expiry=selected_expiry,
+                contracts_per_side=2,
+            )
+
+            print(
+                "SELECTION STATUS:",
+                selection.get("Status")
+            )
+
+            print(
+                "NIFTY SPOT:",
+                selection.get("NIFTY Spot")
+            )
+
+            print(
+                "EXPIRY:",
+                selection.get("Expiry")
+            )
+
+            for contract in selection.get(
+                "Contracts",
+                [],
+            ):
+
+                print(
+                    contract.get(
+                        "tradingsymbol"
+                    ),
+                    "|",
+                    contract.get(
+                        "instrument_type"
+                    ),
+                    "| STRIKE:",
+                    contract.get(
+                        "strike"
+                    ),
+                    "| TOKEN:",
+                    contract.get(
+                        "instrument_token"
+                    ),
+                )
+
+
+if __name__ == "__main__":
+    main()

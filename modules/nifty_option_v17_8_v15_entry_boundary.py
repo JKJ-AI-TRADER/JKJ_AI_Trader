@@ -167,10 +167,23 @@ def validate_v15_entry_boundary(mapped_entry):
     if not mapped_entry.get("Entry Reason"):
         return _blocked("Entry Reason is required")
 
+    instrument_token = mapped_entry.get("Instrument Token")
+    if "Instrument Token" in mapped_entry and (
+        isinstance(instrument_token, bool)
+        or not isinstance(instrument_token, int)
+        or instrument_token <= 0
+    ):
+        return _blocked(
+            "Instrument Token must be a positive integer"
+        )
+
     payload = {
         field: mapped_entry[field]
         for field in REQUIRED_FIELDS
     }
+
+    if "Instrument Token" in mapped_entry:
+        payload["Instrument Token"] = instrument_token
 
     return {
         "Status": "V15_ENTRY_BOUNDARY_VALIDATED",

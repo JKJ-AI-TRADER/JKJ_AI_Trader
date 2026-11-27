@@ -17,6 +17,8 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from kiteconnect.exceptions import NetworkException, TokenException
+
 
 SESSION_FILE = ".kite_session"
 INDIA_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -199,45 +201,79 @@ def validate_kite_session(kite):
         return False
 
 
-def _build_kite_from_token(access_token):
+def _build_kite_from_token_result(access_token):
     """
-    Build and validate a Kite session from a saved token.
+    Build and validate a Kite session with an explicit result.
 
-    Returns
-    -------
-    KiteConnect object or None
+    VALID: token accepted by Zerodha.
+    INVALID: Zerodha explicitly rejected the token.
+    INCONCLUSIVE: network, configuration, or other error.
     """
 
     if not access_token:
-        return None
+        return {
+            "Status": "INVALID",
+            "Kite": None,
+            "Reason": "No access token supplied.",
+        }
 
     try:
-
         from kiteconnect import KiteConnect
 
-        api_key = os.getenv(
-            "JKJ_KITE_API_KEY"
-        )
-
+        api_key = os.getenv("JKJ_KITE_API_KEY")
         if not api_key:
-            return None
+            return {
+                "Status": "INCONCLUSIVE",
+                "Kite": None,
+                "Reason": "Kite API key is not configured.",
+            }
 
-        kite = KiteConnect(
-            api_key=api_key
-        )
+        kite = KiteConnect(api_key=api_key)
+        kite.set_access_token(access_token)
 
-        kite.set_access_token(
-            access_token
-        )
+        try:
+            kite.profile()
+        except TokenException:
+            return {
+                "Status": "INVALID",
+                "Kite": None,
+                "Reason": "Zerodha rejected the access token.",
+            }
+        except NetworkException as error:
+            return {
+                "Status": "INCONCLUSIVE",
+                "Kite": None,
+                "Reason": f"Network validation failed: {error}",
+            }
+        except Exception as error:
+            return {
+                "Status": "INCONCLUSIVE",
+                "Kite": None,
+                "Reason": f"Session validation was inconclusive: {error}",
+            }
 
-        if not validate_kite_session(kite):
-            return None
+        return {
+            "Status": "VALID",
+            "Kite": kite,
+            "Reason": "Session validated successfully.",
+        }
 
-        return kite
+    except Exception as error:
+        return {
+            "Status": "INCONCLUSIVE",
+            "Kite": None,
+            "Reason": f"Could not build Kite session: {error}",
+        }
 
-    except Exception:
 
-        return None
+def _build_kite_from_token(access_token):
+    """
+    Compatibility wrapper for existing callers.
+
+    Returns a Kite object only when validation succeeds.
+    """
+    result = _build_kite_from_token_result(access_token)
+    return result["Kite"] if result["Status"] == "VALID" else None
 
 
 def get_kite_session():
@@ -262,21 +298,25 @@ def get_kite_session():
     existing_token = read_session_token()
 
     if existing_token:
+        validation = _build_kite_from_token_result(existing_token)
 
-        kite = _build_kite_from_token(
-            existing_token
-        )
-
-        if kite is not None:
-
+        if validation["Status"] == "VALID":
             return {
                 "Status": "SESSION_REUSED",
-                "Kite": kite,
+                "Kite": validation["Kite"],
             }
 
-        # Existing session is no longer valid.
-        # Remove only the invalid local session and
-        # continue to fresh authentication.
+        if validation["Status"] == "INCONCLUSIVE":
+            return {
+                "Status": "FAILED",
+                "Reason": (
+                    "Existing session could not be validated. "
+                    "Saved session preserved; no new login started. "
+                    + validation["Reason"]
+                ),
+            }
+
+        # Delete only after Zerodha explicitly rejects the token.
         delete_session()
 
     from modules.intraday_zerodha_auth import (
@@ -360,19 +400,19 @@ def get_kite_session():
             ),
         }
 
-    verified_kite = _build_kite_from_token(
-        saved_token
-    )
+    verification = _build_kite_from_token_result(saved_token)
 
-    if verified_kite is None:
-
+    if verification["Status"] != "VALID":
         return {
             "Status": "FAILED",
             "Reason": (
-                "Saved Zerodha session "
-                "could not be revalidated."
+                "Saved Zerodha session could not be verified. "
+                "The saved file has been preserved. "
+                + verification["Reason"]
             ),
         }
+
+    verified_kite = verification["Kite"]
 
     return {
         "Status": "AUTHENTICATED_AND_VERIFIED",
@@ -463,7 +503,6 @@ def authenticate_and_save_session():
     saved_token = read_session_token()
 
     if not saved_token:
-
         return {
             "Status": "FAILED",
             "Reason": (
@@ -472,19 +511,19 @@ def authenticate_and_save_session():
             ),
         }
 
-    verified_kite = _build_kite_from_token(
-        saved_token
-    )
+    verification = _build_kite_from_token_result(saved_token)
 
-    if verified_kite is None:
-
+    if verification["Status"] != "VALID":
         return {
             "Status": "FAILED",
             "Reason": (
-                "Saved Zerodha session "
-                "could not be revalidated."
+                "Saved Zerodha session could not be verified. "
+                "The saved session has been preserved. "
+                + verification["Reason"]
             ),
         }
+
+    verified_kite = verification["Kite"]
 
     return {
         "Status": "AUTHENTICATED_AND_VERIFIED",

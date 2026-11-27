@@ -12,7 +12,7 @@ No real trading.
 
 import pandas as pd
 
-from intraday_momentum_engine import analyse_intraday_momentum
+from modules.intraday_momentum_engine import analyse_intraday_momentum
 
 
 # -----------------------------------------

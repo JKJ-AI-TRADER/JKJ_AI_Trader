@@ -59,14 +59,32 @@ b1_result = {
     "Qualified Candidates": [
         {
             "Trading Symbol": "NIFTY26O0622900CE",
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
+            "Expiry": "2026-10-06",
+            "Strike": 22900,
+            "Option Type": "CE",
             "Qualification": "STRONG_DEVELOPING_CANDIDATE",
         },
         {
             "Trading Symbol": "NIFTY26O0622850CE",
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123457,
+            "Expiry": "2026-10-06",
+            "Strike": 22850,
+            "Option Type": "CE",
             "Qualification": "DEVELOPING_CANDIDATE",
         },
         {
             "Trading Symbol": "NIFTY26O0622800CE",
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123458,
+            "Expiry": "2026-10-06",
+            "Strike": 22800,
+            "Option Type": "CE",
             "Qualification": "DEVELOPING_CANDIDATE",
         },
     ],
@@ -94,6 +112,12 @@ d1_result = {
     "Accepted Candidates": [
         {
             "Trading Symbol": "NIFTY26O0622900CE",
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
+            "Expiry": "2026-10-06",
+            "Strike": 22900,
+            "Option Type": "CE",
             "Lifecycle": "STRENGTHENING",
             "Qualification": "STRONG_DEVELOPING_CANDIDATE",
             "V12.6 Persistence": "PERSISTENT",
@@ -107,8 +131,24 @@ d1_result = {
     ],
 
     "Rejected Candidates": [
-        {"Trading Symbol": "NIFTY26O0622850CE"},
-        {"Trading Symbol": "NIFTY26O0622800CE"},
+        {
+            "Trading Symbol": "NIFTY26O0622850CE",
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123457,
+            "Expiry": "2026-10-06",
+            "Strike": 22850,
+            "Option Type": "CE",
+        },
+        {
+            "Trading Symbol": "NIFTY26O0622800CE",
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123458,
+            "Expiry": "2026-10-06",
+            "Strike": 22800,
+            "Option Type": "CE",
+        },
     ],
 
     "Accepted Candidate Count": 1,
@@ -204,6 +244,8 @@ observation_store = {
         {
             "Trading Symbol": symbol,
             "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
             "Expiry": "2026-10-06",
             "Strike": 22900,
             "Option Type": "CE",
@@ -218,6 +260,8 @@ observation_store = {
         {
             "Trading Symbol": symbol,
             "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
             "Expiry": "2026-10-06",
             "Strike": 22900,
             "Option Type": "CE",
@@ -232,6 +276,8 @@ observation_store = {
         {
             "Trading Symbol": symbol,
             "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
             "Expiry": "2026-10-06",
             "Strike": 22900,
             "Option Type": "CE",
@@ -246,6 +292,8 @@ observation_store = {
         {
             "Trading Symbol": symbol,
             "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
             "Expiry": "2026-10-06",
             "Strike": 22900,
             "Option Type": "CE",

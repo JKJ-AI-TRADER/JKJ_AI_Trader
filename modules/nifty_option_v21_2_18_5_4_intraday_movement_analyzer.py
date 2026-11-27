@@ -35,6 +35,7 @@ Safety:
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -52,54 +53,42 @@ MIN_ACCELERATION_PCT_PER_SEC2 = 0.00001
 
 
 def _get_price(observation: Dict[str, Any]) -> Optional[float]:
-    """
-    Get the observed latest price.
-
-    Prefer the scanner's Latest Price field.
-    Fall back to Current Price / Price for compatibility.
-    """
+    """Return a finite, strictly positive observed price."""
 
     value = observation.get("Latest Price")
-
     if value is None:
         value = observation.get("Current Price")
-
     if value is None:
         value = observation.get("Price")
 
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
 
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        price = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
 
+    return price if math.isfinite(price) and price > 0 else None
 
-def _get_baseline_price(
-    observation: Dict[str, Any],
-) -> Optional[float]:
-    """
-    Get the genuine 09:15 baseline price.
 
-    The scanner stores this as '9:15 Price'.
-    """
+def _get_baseline_price(observation: Dict[str, Any]) -> Optional[float]:
+    """Return a finite, strictly positive genuine 09:15 baseline."""
 
     value = observation.get("9:15 Price")
-
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
 
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        price = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
 
+    return price if math.isfinite(price) and price > 0 else None
 
-def _get_timestamp(
-    observation: Dict[str, Any],
-) -> Optional[datetime]:
-    """Read the observation timestamp."""
+
+def _get_timestamp(observation: Dict[str, Any]) -> Optional[datetime]:
+    """Read an observation timestamp."""
 
     value = observation.get(
         "Observation Timestamp",
@@ -109,12 +98,12 @@ def _get_timestamp(
     if isinstance(value, datetime):
         return value
 
-    if not value:
+    if not isinstance(value, str) or not value.strip():
         return None
 
     try:
-        return datetime.fromisoformat(str(value))
-    except (ValueError, TypeError):
+        return datetime.fromisoformat(value)
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -122,15 +111,20 @@ def _movement_pct(
     first_price: Optional[float],
     latest_price: Optional[float],
 ) -> Optional[float]:
-    """Calculate percentage movement."""
+    """Calculate finite percentage movement."""
 
-    if first_price in (None, 0) or latest_price is None:
+    if (
+        first_price is None
+        or latest_price is None
+        or not math.isfinite(first_price)
+        or not math.isfinite(latest_price)
+        or first_price <= 0
+        or latest_price <= 0
+    ):
         return None
 
-    return (
-        (latest_price - first_price)
-        / first_price
-    ) * 100.0
+    movement = ((latest_price - first_price) / first_price) * 100.0
+    return movement if math.isfinite(movement) else None
 
 
 def _rate_pct_per_sec(
@@ -138,39 +132,40 @@ def _rate_pct_per_sec(
     price2: Optional[float],
     seconds: float,
 ) -> Optional[float]:
-    """Calculate percentage movement per second."""
+    """Calculate finite percentage movement per second."""
 
     if (
-        price1 in (None, 0)
+        price1 is None
         or price2 is None
+        or not math.isfinite(price1)
+        or not math.isfinite(price2)
+        or price1 <= 0
+        or price2 <= 0
+        or not math.isfinite(seconds)
         or seconds <= 0
     ):
         return None
 
-    movement = (
-        (price2 - price1)
-        / price1
-    ) * 100.0
+    movement = ((price2 - price1) / price1) * 100.0
+    if not math.isfinite(movement):
+        return None
 
-    return movement / seconds
+    velocity = movement / seconds
+    return velocity if math.isfinite(velocity) else None
 
 
-def _calculate_velocities(
+def _calculate_velocity_samples(
     valid: List[Tuple[datetime, float, Dict[str, Any]]],
-) -> List[float]:
-    """Calculate sequential percentage velocities."""
+) -> List[Tuple[datetime, float]]:
+    """Calculate sequential velocities once, retaining endpoint timestamps."""
 
-    velocities: List[float] = []
+    velocity_samples: List[Tuple[datetime, float]] = []
 
     for index in range(1, len(valid)):
-
         previous_timestamp, previous_price, _ = valid[index - 1]
         current_timestamp, current_price, _ = valid[index]
 
-        seconds = (
-            current_timestamp - previous_timestamp
-        ).total_seconds()
-
+        seconds = (current_timestamp - previous_timestamp).total_seconds()
         velocity = _rate_pct_per_sec(
             previous_price,
             current_price,
@@ -178,49 +173,29 @@ def _calculate_velocities(
         )
 
         if velocity is not None:
-            velocities.append(velocity)
+            velocity_samples.append((current_timestamp, velocity))
 
-    return velocities
+    return velocity_samples
 
 
 def _calculate_accelerations(
-    velocities: List[float],
-    valid: List[Tuple[datetime, float, Dict[str, Any]]],
+    velocity_samples: List[Tuple[datetime, float]],
 ) -> List[float]:
-    """
-    Calculate acceleration as change in velocity per second.
-
-    Each acceleration compares two consecutive velocity
-    observations.
-    """
+    """Calculate acceleration using actual velocity-sample timestamps."""
 
     accelerations: List[float] = []
 
-    if len(velocities) < 2:
-        return accelerations
+    for index in range(1, len(velocity_samples)):
+        previous_timestamp, previous_velocity = velocity_samples[index - 1]
+        current_timestamp, current_velocity = velocity_samples[index]
 
-    for index in range(1, len(velocities)):
-
-        # The time interval corresponding to the later
-        # velocity observation.
-        if index + 1 >= len(valid):
-            break
-
-        previous_timestamp = valid[index].__getitem__(0)
-        current_timestamp = valid[index + 1].__getitem__(0)
-
-        seconds = (
-            current_timestamp - previous_timestamp
-        ).total_seconds()
-
-        if seconds <= 0:
+        seconds = (current_timestamp - previous_timestamp).total_seconds()
+        if not math.isfinite(seconds) or seconds <= 0:
             continue
 
-        acceleration = (
-            velocities[index] - velocities[index - 1]
-        ) / seconds
-
-        accelerations.append(acceleration)
+        acceleration = (current_velocity - previous_velocity) / seconds
+        if math.isfinite(acceleration):
+            accelerations.append(acceleration)
 
     return accelerations
 
@@ -243,50 +218,66 @@ def analyze_intraday_movement(
         Tuple[datetime, float, Dict[str, Any]]
     ] = []
 
-    for observation in observations or []:
+    invalid_evidence = (
+        observations is not None
+        and not isinstance(observations, list)
+    )
+    source_observations = (
+        observations if isinstance(observations, list) else []
+    )
 
+    for observation in source_observations:
         if not isinstance(observation, dict):
+            invalid_evidence = True
             continue
 
         price = _get_price(observation)
         timestamp = _get_timestamp(observation)
 
         if price is None or timestamp is None:
+            invalid_evidence = True
             continue
 
-        valid.append(
-            (
-                timestamp,
-                price,
-                observation,
-            )
-        )
-
-    valid.sort(key=lambda item: item[0])
+        valid.append((timestamp, price, observation))
 
     result: Dict[str, Any] = {
         "Status": "MOVEMENT_ANALYSIS",
         "Observation Count": len(valid),
-
         "9:15 Price": None,
         "Latest Price": None,
         "Movement Since 9:15 %": None,
-
         "First Observed Price": None,
         "Recent Movement %": None,
-
         "Latest Velocity %/sec": None,
         "Latest Acceleration %/sec2": None,
-
         "Positive Velocity Observations": 0,
         "Positive Acceleration Observations": 0,
-
         "Persistent Acceleration": False,
         "Movement State": "INSUFFICIENT_DATA",
-
         "Live Order": LIVE_ORDER,
         "Paper Trade": PAPER_TRADE,
     }
+
+    if invalid_evidence:
+        result["Status"] = "INSUFFICIENT_DATA"
+        return result
+
+    awareness = {
+        item[0].utcoffset() is not None
+        for item in valid
+    }
+    if len(awareness) > 1:
+        result["Status"] = "INSUFFICIENT_DATA"
+        return result
+
+    valid.sort(key=lambda item: item[0])
+
+    for index in range(1, len(valid)):
+        if valid[index][0] == valid[index - 1][0]:
+            result["Status"] = "INSUFFICIENT_DATA"
+            return result
+
+    result["Observation Count"] = len(valid)
 
     if len(valid) < MIN_OBSERVATIONS:
         return result
@@ -327,16 +318,13 @@ def analyze_intraday_movement(
     # Velocity / acceleration
     # ---------------------------------------------------------
 
-    velocities = _calculate_velocities(valid)
-
-    accelerations = _calculate_accelerations(
-        velocities,
-        valid,
-    )
+    velocity_samples = _calculate_velocity_samples(valid)
+    velocities = [value for _, value in velocity_samples]
+    accelerations = _calculate_accelerations(velocity_samples)
 
     latest_velocity = (
-        velocities[-1]
-        if velocities
+        velocity_samples[-1][1]
+        if velocity_samples
         else None
     )
 
@@ -464,18 +452,17 @@ def analyze_intraday_store(
         result["Trading Symbol"] = trading_symbol
 
         if observations:
-
             latest = observations[-1]
 
-            result["Option Type"] = latest.get(
-                "Option Type"
-            )
-            result["Strike"] = latest.get(
-                "Strike"
-            )
-            result["Expiry"] = latest.get(
-                "Expiry"
-            )
+            for field in (
+                "Underlying",
+                "Exchange",
+                "Instrument Token",
+                "Option Type",
+                "Strike",
+                "Expiry",
+            ):
+                result[field] = latest.get(field)
 
         analysis[trading_symbol] = result
 

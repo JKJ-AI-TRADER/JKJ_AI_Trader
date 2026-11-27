@@ -1,0 +1,290 @@
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+from modules.jkj_equity_intraday_runner import (
+    _candidate_is_intraday_eligible,
+    _is_valid_candidate,
+    _normalise_symbol,
+    process_equity_candidates,
+)
+
+
+class TestJKJEquityIntradayRunner(unittest.TestCase):
+
+    def test_normalise_symbol(self):
+        self.assertEqual(_normalise_symbol("RELIANCE"), "RELIANCE")
+        self.assertEqual(_normalise_symbol("reliance.ns"), "RELIANCE")
+        self.assertEqual(_normalise_symbol("  INFY  "), "INFY")
+
+    def test_candidate_validation(self):
+        self.assertTrue(
+            _is_valid_candidate(
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                }
+            )
+        )
+
+        self.assertFalse(_is_valid_candidate({}))
+        self.assertFalse(_is_valid_candidate(None))
+
+    def test_candidate_eligibility(self):
+        self.assertTrue(
+            _candidate_is_intraday_eligible(
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                }
+            )
+        )
+
+        self.assertTrue(
+            _candidate_is_intraday_eligible(
+                {
+                    "Symbol": "INFY",
+                    "Final Action": "WATCH FOR BUY",
+                }
+            )
+        )
+
+        self.assertFalse(
+            _candidate_is_intraday_eligible(
+                {
+                    "Symbol": "TCS",
+                    "Final Action": "WAIT",
+                }
+            )
+        )
+
+    def test_invalid_candidates_are_rejected_without_exception(self):
+        result = process_equity_candidates(
+            candidates=[
+                {},
+                None,
+                {
+                    "Symbol": "TCS",
+                    "Final Action": "WAIT",
+                },
+            ],
+            history_by_symbol={},
+        )
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATES")
+        self.assertEqual(result["Qualified Count"], 0)
+        self.assertEqual(result["Rejected Count"], 3)
+
+    def test_missing_history_is_rejected(self):
+        result = process_equity_candidates(
+            candidates=[
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                }
+            ],
+            history_by_symbol={},
+        )
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATES")
+        self.assertEqual(result["Qualified Count"], 0)
+        self.assertEqual(result["Rejected Count"], 1)
+        self.assertEqual(
+            result["Rejected Candidates"][0]["Stage"],
+            "INTRADAY_DATA",
+        )
+
+    def test_underlying_history_is_forwarded_to_qualification(self):
+        equity_history = pd.DataFrame(
+            {
+                "Open": [100.0] * 20,
+                "High": [101.0] * 20,
+                "Low": [99.0] * 20,
+                "Close": [100.0] * 20,
+                "Volume": [100000] * 20,
+            }
+        )
+
+        nifty_history = pd.DataFrame(
+            {
+                "Open": [25000.0] * 20,
+                "High": [25010.0] * 20,
+                "Low": [24990.0] * 20,
+                "Close": [25005.0] * 20,
+                "Volume": [500000] * 20,
+            }
+        )
+
+        captured = {}
+
+        def fake_qualification(
+            candidate,
+            history,
+            *,
+            underlying_history=None,
+            quote_evidence=None,
+            peak_price=None,
+        ):
+            captured["candidate"] = candidate
+            captured["history"] = history
+            captured["underlying_history"] = underlying_history
+
+            return {
+                "Status": "QUALIFIED_FOR_ENTRY_BRIDGE",
+                "Symbol": candidate["Symbol"],
+                "Entry Price": 100.0,
+                "Stop Loss": 99.0,
+                "Target Price": 102.0,
+                "Quantity": None,
+                "Peak Price": peak_price,
+            }
+
+        with patch(
+            "modules.jkj_equity_intraday_runner.qualify_equity_candidate",
+            side_effect=fake_qualification,
+        ):
+            result = process_equity_candidates(
+                candidates=[
+                    {
+                        "Symbol": "RELIANCE",
+                        "Final Action": "BUY NOW",
+                    }
+                ],
+                history_by_symbol={"RELIANCE": equity_history},
+                underlying_history=nifty_history,
+            )
+
+        self.assertEqual(result["Status"], "READY")
+        self.assertEqual(result["Qualified Count"], 1)
+        self.assertIs(captured["history"], equity_history)
+        self.assertIs(captured["underlying_history"], nifty_history)
+
+    def test_quote_spread_evidence_is_forwarded_to_momentum(self):
+        equity_history = pd.DataFrame(
+            {
+                "Open": [100.0] * 20,
+                "High": [101.0] * 20,
+                "Low": [99.0] * 20,
+                "Close": [100.0] * 20,
+                "Volume": [100000] * 20,
+            }
+        )
+
+        captured = {}
+
+        def fake_indicators(history):
+            return {
+                "Status": "OK",
+                "Current Price": 100.0,
+                "MA20": 99.0,
+                "MA50": 98.0,
+                "RSI": 60.0,
+                "Short-Term Trend": "IMPROVING",
+                "Volume Trend": "Increasing",
+            }
+
+        def fake_momentum(
+            history,
+            *,
+            underlying_history=None,
+            spread_percentage=None,
+            remaining_profit_percentage=None,
+            risk_reward_ratio=None,
+        ):
+            captured["spread_percentage"] = spread_percentage
+
+            return {
+                "Momentum Status": "STRONG",
+                "Momentum Strength": "STRONG",
+                "Momentum Score": 90,
+                "Trade Candidate": True,
+            }
+
+        def fake_market(market_data):
+            return {
+                "Trading Allowed": True,
+            }
+
+        def fake_setup(stock_data):
+            return {
+                "Setup Status": "STRONG SETUP",
+            }
+
+        with patch(
+            "modules.intraday_indicator_engine.analyse_intraday_indicators",
+            side_effect=fake_indicators,
+        ), patch(
+            "modules.intraday_momentum_engine.analyse_intraday_momentum",
+            side_effect=fake_momentum,
+        ), patch(
+            "modules.intraday_market_engine.analyse_intraday_market",
+            side_effect=fake_market,
+        ), patch(
+            "modules.intraday_setup_engine.analyse_intraday_setup",
+            side_effect=fake_setup,
+        ), patch(
+            "modules.intraday_equity_stop_loss_price.evaluate_equity_stop_loss_price",
+            return_value={
+                "Status": "STOP_VALIDATED",
+                "Stop Price": 99.0,
+            },
+        ), patch(
+            "modules.intraday_equity_targets.evaluate_equity_targets",
+            return_value={
+                "Status": "TARGETS_VALIDATED",
+                "Target 2 (2R)": 102.0,
+            },
+        ):
+            from modules.jkj_equity_intraday_runner import qualify_equity_candidate
+
+            result = qualify_equity_candidate(
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                },
+                equity_history,
+                quote_evidence={
+                    "Status": "QUOTE_READY",
+                    "Spread Percentage": 0.0075,
+                },
+            )
+
+        self.assertEqual(result["Status"], "QUALIFIED_FOR_ENTRY_BRIDGE")
+        self.assertAlmostEqual(
+            captured["spread_percentage"],
+            0.0075,
+        )
+
+    def test_wait_candidate_does_not_enter_intraday_pipeline(self):
+        history = pd.DataFrame(
+            {
+                "Open": [100.0] * 20,
+                "High": [101.0] * 20,
+                "Low": [99.0] * 20,
+                "Close": [100.0] * 20,
+                "Volume": [100000] * 20,
+            }
+        )
+
+        result = process_equity_candidates(
+            candidates=[
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "WAIT",
+                }
+            ],
+            history_by_symbol={"RELIANCE": history},
+        )
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATES")
+        self.assertEqual(result["Qualified Count"], 0)
+        self.assertEqual(result["Rejected Count"], 1)
+        self.assertEqual(
+            result["Rejected Candidates"][0]["Stage"],
+            "SCANNER_ELIGIBILITY",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

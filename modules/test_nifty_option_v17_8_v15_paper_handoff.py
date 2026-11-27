@@ -2,16 +2,27 @@
 JKJ AI Trader
 V17.8.7 Tests - Controlled V15 Paper-Trade Handoff
 """
+import os
+import tempfile
+import uuid
+from pathlib import Path
+
 
 from modules.nifty_option_v17_8_v15_paper_handoff import (
     handoff_to_v15_paper_trade,
+)
+
+# Isolate both the trade-ID registry and paper-trade journal.
+_test_registry_dir = tempfile.TemporaryDirectory()
+os.environ["JKJ_TRADE_ID_REGISTRY_PATH"] = str(
+    Path(_test_registry_dir.name) / "v1787_test_ids.sqlite3"
 )
 
 
 def valid_mapped_entry():
     return {
         "Status": "MAPPED",
-        "Trade ID": "JKJ-V1787-TEST-001",
+        "Trade ID": f"JKJ-V1787-TEST-{uuid.uuid4().hex}",
         "Paper Fill ID": "JKJ-PAPER-FILL-001",
         "Paper Order ID": "JKJ-PAPER-ORDER-001",
         "Trading Symbol": "NIFTY26SEP25000CE",
@@ -113,7 +124,20 @@ result = handoff_to_v15_paper_trade(
 assert_blocked(result)
 
 
-# 4. Valid V14.5 → V15.3 → V11 paper handoff
+# 4. Developing risk context must be blocked before V15.3.
+test = valid_v14_5_exit_qualification()
+test["Entry Risk Context"] = "DEVELOPING_RISK_CONTEXT"
+
+result = handoff_to_v15_paper_trade(
+    valid_mapped_entry(),
+    test,
+)
+
+assert_blocked(result)
+assert "V15.1" in result["Reason"]
+
+
+# 5. Valid V14.5 → V15.3 → V11 paper handoff
 result = handoff_to_v15_paper_trade(
     valid_mapped_entry(),
     valid_v14_5_exit_qualification(),
@@ -176,5 +200,59 @@ assert result["Automatic Ranking"] is False
 assert result["Broker Communication"] is False
 assert result["Order Placement Permitted"] is False
 
+
+
+
+# 7. Matching instrument tokens must survive the complete handoff.
+mapped = valid_mapped_entry()
+qualification_input = valid_v14_5_exit_qualification()
+mapped["Instrument Token"] = 123456
+qualification_input["Instrument Token"] = 123456
+result = handoff_to_v15_paper_trade(
+    mapped, qualification_input,
+    entry_time="2026-09-21 10:00:00",
+)
+assert result["Status"] == "V17_8_7_PAPER_HANDOFF_COMPLETE"
+assert result["Trade"]["Instrument Token"] == 123456
+
+# 8. Different tokens must be blocked.
+mapped = valid_mapped_entry()
+qualification_input = valid_v14_5_exit_qualification()
+mapped["Instrument Token"] = 123456
+qualification_input["Instrument Token"] = 654321
+assert_blocked(handoff_to_v15_paper_trade(mapped, qualification_input))
+
+# 9. A token present on only the mapped entry must be blocked.
+mapped = valid_mapped_entry()
+mapped["Instrument Token"] = 123456
+assert_blocked(handoff_to_v15_paper_trade(
+    mapped, valid_v14_5_exit_qualification()
+))
+
+# 10. A token present only on the V14.5 qualification must be blocked.
+qualification_input = valid_v14_5_exit_qualification()
+qualification_input["Instrument Token"] = 123456
+assert_blocked(handoff_to_v15_paper_trade(
+    valid_mapped_entry(), qualification_input
+))
+
+# 11. Invalid tokens must be blocked.
+for invalid_token in (0, -1, True, False, "123456", 123.0):
+    mapped = valid_mapped_entry()
+    qualification_input = valid_v14_5_exit_qualification()
+    mapped["Instrument Token"] = invalid_token
+    qualification_input["Instrument Token"] = invalid_token
+    assert_blocked(handoff_to_v15_paper_trade(
+        mapped, qualification_input
+    ))
+
+# 12. Both tokens absent remain supported by the legacy positive path.
+legacy_result = handoff_to_v15_paper_trade(
+    valid_mapped_entry(),
+    valid_v14_5_exit_qualification(),
+    entry_time="2026-09-21 10:00:00",
+)
+assert legacy_result["Status"] == "V17_8_7_PAPER_HANDOFF_COMPLETE"
+assert "Instrument Token" not in legacy_result["Trade"]
 
 print("ALL V17.8.7 TESTS PASSED")

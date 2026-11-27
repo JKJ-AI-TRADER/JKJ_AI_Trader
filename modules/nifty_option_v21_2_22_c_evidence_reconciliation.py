@@ -24,6 +24,8 @@ This module does NOT modify:
 
 from __future__ import annotations
 
+from datetime import date, datetime
+import math
 from typing import Any, Dict, List
 
 
@@ -54,90 +56,181 @@ CAUTION_LIFECYCLE_STATES = {
 }
 
 
-def _safe_float(value: Any) -> float | None:
-    """Convert a value to float without raising an exception."""
 
-    if value is None:
+def _safe_float(value: Any) -> float | None:
+    """Convert only finite, non-Boolean numeric evidence."""
+
+    if value is None or isinstance(value, bool):
         return None
 
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+
+    return number if math.isfinite(number) else None
+
+
+def _normalise_contract_identity(record: Any):
+    """Validate and normalize all seven contract identity fields."""
+    if not isinstance(record, dict):
+        return None, "Contract identity record must be a dictionary."
+
+    for field in ("Trading Symbol", "Underlying", "Exchange"):
+        value = record.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return None, f"Missing or invalid identity field: {field}."
+
+    token = record.get("Instrument Token")
+    if isinstance(token, bool) or not isinstance(token, int) or token <= 0:
+        return None, "Instrument Token must be a positive integer."
+
+    raw_expiry = record.get("Expiry")
+    if isinstance(raw_expiry, datetime):
+        expiry = raw_expiry.date().isoformat()
+    elif isinstance(raw_expiry, date):
+        expiry = raw_expiry.isoformat()
+    elif isinstance(raw_expiry, str):
+        expiry_text = raw_expiry.strip()
+        try:
+            parsed_expiry = date.fromisoformat(expiry_text)
+        except ValueError:
+            return None, "Expiry must be a valid YYYY-MM-DD date."
+        if parsed_expiry.isoformat() != expiry_text:
+            return None, "Expiry must use YYYY-MM-DD format."
+        expiry = parsed_expiry.isoformat()
+    else:
+        return None, "Expiry is missing or invalid."
+
+    strike = record.get("Strike")
+    strike_value = _safe_float(strike)
+    if strike_value is None or strike_value <= 0:
+        return None, "Strike must be a positive finite number."
+
+    option_type = record.get("Option Type")
+    if not isinstance(option_type, str):
+        return None, "Option Type must be CE or PE."
+    option_type = option_type.strip().upper()
+    if option_type not in {"CE", "PE"}:
+        return None, "Option Type must be CE or PE."
+
+    return (
+        record["Trading Symbol"].strip(),
+        record["Underlying"].strip().upper(),
+        record["Exchange"].strip().upper(),
+        token,
+        expiry,
+        strike_value,
+        option_type,
+    ), None
 
 
 def _get_observation_list(
     detailed_evidence: Dict[str, Any],
     symbol: str,
 ) -> List[Dict[str, Any]]:
-    """
-    Retrieve the detailed observation history for one symbol.
-    """
+    """Return a history only when its container and records are valid."""
 
-    observations = detailed_evidence.get(
-        "Observations",
-        {},
-    )
+    if not isinstance(detailed_evidence, dict):
+        return []
 
+    observations = detailed_evidence.get("Observations")
     if not isinstance(observations, dict):
         return []
 
-    history = observations.get(symbol, [])
-
+    history = observations.get(symbol)
     if not isinstance(history, list):
         return []
 
-    return [
-        item
-        for item in history
-        if isinstance(item, dict)
-    ]
+    if any(not isinstance(item, dict) for item in history):
+        return []
+
+    return history
 
 
 def _price_movement(
     observations: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """
-    Calculate transparent price movement from B.2 observations.
-    """
+    """Validate and calculate movement from ordered detailed observations."""
+
+    if not isinstance(observations, list):
+        return {"Valid": False, "Reason": "Observation history is not a list."}
 
     if len(observations) < MIN_OBSERVATIONS:
         return {
             "Valid": False,
-            "Reason": (
-                "Insufficient detailed observations."
-            ),
+            "Reason": "Insufficient detailed observations.",
         }
 
-    prices = [
-        _safe_float(item.get("Current Price"))
-        for item in observations
-    ]
-
-    if any(price is None or price <= 0 for price in prices):
+    if any(not isinstance(item, dict) for item in observations):
         return {
             "Valid": False,
-            "Reason": (
-                "One or more observations have "
-                "invalid option prices."
-            ),
+            "Reason": "Malformed detailed observation record.",
+        }
+
+    prices = []
+    timestamps = []
+
+    for item in observations:
+        price = _safe_float(item.get("Current Price"))
+        if price is None or price <= 0:
+            return {
+                "Valid": False,
+                "Reason": "One or more observations have invalid option prices.",
+            }
+
+        raw_timestamp = item.get("Timestamp")
+        if not isinstance(raw_timestamp, str) or not raw_timestamp.strip():
+            return {
+                "Valid": False,
+                "Reason": "An observation timestamp is missing or invalid.",
+            }
+
+        try:
+            timestamp = datetime.fromisoformat(
+                raw_timestamp.strip().replace("Z", "+00:00")
+            )
+        except (TypeError, ValueError, OverflowError):
+            return {
+                "Valid": False,
+                "Reason": "An observation timestamp is not valid ISO format.",
+            }
+
+        prices.append(price)
+        timestamps.append(timestamp)
+
+    awareness = [timestamp.tzinfo is not None for timestamp in timestamps]
+    if any(value != awareness[0] for value in awareness):
+        return {
+            "Valid": False,
+            "Reason": "Observation timestamps mix timezone-aware and naive values.",
+        }
+
+    if any(
+        current <= previous
+        for previous, current in zip(timestamps, timestamps[1:])
+    ):
+        return {
+            "Valid": False,
+            "Reason": "Observation timestamps are duplicate or out of order.",
         }
 
     first_price = prices[0]
     latest_price = prices[-1]
+    previous_price = prices[-2]
 
-    overall_change = latest_price - first_price
     overall_change_pct = (
-        (overall_change / first_price) * 100
-    )
-
-    latest_change = (
-        latest_price - prices[-2]
-    )
-
+        (latest_price - first_price) / first_price
+    ) * 100
     latest_change_pct = (
-        (latest_change / prices[-2]) * 100
-    )
+        (latest_price - previous_price) / previous_price
+    ) * 100
+
+    if not math.isfinite(overall_change_pct) or not math.isfinite(latest_change_pct):
+        return {
+            "Valid": False,
+            "Reason": "Calculated price movement is not finite.",
+        }
 
     return {
         "Valid": True,
@@ -153,85 +246,61 @@ def _extract_v12_6(
     momentum_result: Dict[str, Any],
     symbol: str,
 ) -> Dict[str, Any]:
-    """
-    Extract the actual V12.6 result for one contract.
-
-    V21.2.15 exposes contract results through the
-    top-level ``Results`` list.
-
-    This function does not reinterpret V12.6.
-    """
+    """Extract exactly one contract result from a completed V12.6 run."""
 
     if not isinstance(momentum_result, dict):
+        return {"Valid": False, "Reason": "V12.6 result is not a dictionary."}
+
+    if momentum_result.get("Status") != "UNIFIED_MOMENTUM_COMPLETE":
         return {
             "Valid": False,
-            "Reason": "V12.6 result is not a dictionary.",
+            "Reason": "V12.6 momentum evaluation is not complete.",
         }
 
-    results = momentum_result.get(
-        "Results",
-        [],
-    )
-
+    results = momentum_result.get("Results")
     if not isinstance(results, list):
+        return {"Valid": False, "Reason": "V12.6 Results is not a list."}
+
+    matches = [
+        result for result in results
+        if isinstance(result, dict)
+        and result.get("Trading Symbol") == symbol
+    ]
+
+    if len(matches) != 1:
         return {
             "Valid": False,
-            "Reason": "V12.6 Results is not a list.",
+            "Reason": (
+                f"Expected exactly one V12.6 result for {symbol}; "
+                f"found {len(matches)}."
+            ),
         }
 
-    for result in results:
+    result = matches[0]
+    momentum_sequence = result.get("Momentum Sequence")
+    momentum_confirmation = result.get("Momentum Confirmation")
 
-        if not isinstance(result, dict):
-            continue
-
-        if result.get("Trading Symbol") != symbol:
-            continue
-
-        momentum_sequence = result.get(
-            "Momentum Sequence",
-            {},
-        )
-
-        if not isinstance(
-            momentum_sequence,
-            dict,
-        ):
-            momentum_sequence = {}
-
-        momentum_confirmation = result.get(
-            "Momentum Confirmation",
-            {},
-        )
-
-        if not isinstance(
-            momentum_confirmation,
-            dict,
-        ):
-            momentum_confirmation = {}
-
+    if not isinstance(momentum_sequence, dict):
         return {
-            "Valid": True,
-            "Persistence": momentum_sequence.get(
-                "Persistence Status"
-            ),
-            "Direction": momentum_sequence.get(
-                "Direction"
-            ),
-            "Momentum Confirmation": (
-                momentum_confirmation.get(
-                    "Momentum Confirmation"
-                )
-            ),
-            "Status": result.get("Status"),
+            "Valid": False,
+            "Reason": "V12.6 momentum sequence is missing or malformed.",
+        }
+
+    if not isinstance(momentum_confirmation, dict):
+        return {
+            "Valid": False,
+            "Reason": "V12.6 momentum confirmation is missing or malformed.",
         }
 
     return {
-        "Valid": False,
-        "Reason": (
-            f"No V12.6 result found for {symbol}."
+        "Valid": True,
+        "Persistence": momentum_sequence.get("Persistence Status"),
+        "Direction": momentum_sequence.get("Direction"),
+        "Momentum Confirmation": momentum_confirmation.get(
+            "Momentum Confirmation"
         ),
+        "Status": result.get("Status"),
     }
-
 
 def _reconcile(
     qualification: str,
@@ -326,184 +395,186 @@ def _reconcile(
     )
 
 
+
 def reconcile_candidate(
     qualification_record: Dict[str, Any],
     detailed_evidence: Dict[str, Any],
     momentum_result: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """
-    Reconcile one selected candidate.
-    """
+    """Reconcile one candidate after validating all evidence boundaries."""
 
-    if not isinstance(qualification_record, dict):
-        return {
-            "Status": "INVALID_INPUT",
-            "Reconciliation": "INSUFFICIENT_EVIDENCE",
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
-
-    symbol = qualification_record.get(
-        "Trading Symbol"
-    )
-
-    if not symbol:
-        return {
-            "Status": "INVALID_INPUT",
-            "Reconciliation": "INSUFFICIENT_EVIDENCE",
-            "Reason": "Trading Symbol is missing.",
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
-
-    observations = _get_observation_list(
-        detailed_evidence,
-        symbol,
-    )
-
-    if len(observations) < MIN_OBSERVATIONS:
+    def insufficient(reason, symbol=None, count=0):
         return {
             "Status": "INSUFFICIENT_EVIDENCE",
             "Trading Symbol": symbol,
             "Reconciliation": "INSUFFICIENT_EVIDENCE",
-            "Reason": (
-                f"At least {MIN_OBSERVATIONS} detailed "
-                f"observations are required."
-            ),
-            "Observation Count": len(observations),
+            "Reason": reason,
+            "Observation Count": count,
             "Live Order": LIVE_ORDER,
             "Paper Trade": PAPER_TRADE,
         }
+
+    if not isinstance(qualification_record, dict):
+        return insufficient("Qualification record is not a dictionary.")
+
+    symbol = qualification_record.get("Trading Symbol")
+    if not isinstance(symbol, str) or not symbol.strip():
+        return insufficient("Trading Symbol is missing or invalid.")
+
+    if not isinstance(detailed_evidence, dict):
+        return insufficient("B.2 detailed evidence is not a dictionary.", symbol)
+
+    if detailed_evidence.get("Status") != "DETAILED_EVIDENCE_COMPLETE":
+        return insufficient("B.2 detailed evidence is not complete.", symbol)
+
+    observations = _get_observation_list(detailed_evidence, symbol)
+
+    qualification_identity, identity_error = (
+        _normalise_contract_identity(qualification_record)
+    )
+    if identity_error:
+        return insufficient(
+            "V21.2.20 contract identity is invalid: " + identity_error,
+            symbol,
+            len(observations),
+        )
+
+    if qualification_identity[0] != symbol:
+        return insufficient(
+            "V21.2.20 identity Trading Symbol does not match the candidate.",
+            symbol,
+            len(observations),
+        )
+
+    if qualification_identity[1] != "NIFTY":
+        return insufficient(
+            "V21.2.20 contract identity Underlying is not NIFTY.",
+            symbol,
+            len(observations),
+        )
+
+    if qualification_identity[2] != "NFO":
+        return insufficient(
+            "V21.2.20 contract identity Exchange is not NFO.",
+            symbol,
+            len(observations),
+        )
+
+    for observation_number, observation in enumerate(observations, start=1):
+        if observation.get("Status") != "RECORDED":
+            return insufficient(
+                f"B.2 observation {observation_number} is not RECORDED.",
+                symbol,
+                len(observations),
+            )
+
+        observation_identity, observation_error = (
+            _normalise_contract_identity(observation)
+        )
+        if observation_error:
+            return insufficient(
+                f"B.2 observation {observation_number} identity is invalid: "
+                + observation_error,
+                symbol,
+                len(observations),
+            )
+
+        if observation_identity != qualification_identity:
+            return insufficient(
+                f"B.2 observation {observation_number} contract identity "
+                "does not match V21.2.20 qualification.",
+                symbol,
+                len(observations),
+            )
 
     movement = _price_movement(observations)
 
     if not movement.get("Valid"):
-        return {
-            "Status": "INSUFFICIENT_EVIDENCE",
-            "Trading Symbol": symbol,
-            "Reconciliation": "INSUFFICIENT_EVIDENCE",
-            "Reason": movement.get("Reason"),
-            "Observation Count": len(observations),
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
+        return insufficient(
+            movement.get("Reason", "Detailed observation evidence is invalid."),
+            symbol,
+            len(observations),
+        )
 
-    v12_6 = _extract_v12_6(
-        momentum_result,
-        symbol,
-    )
+    lifecycle_metrics = {
+        "Recent Movement %": qualification_record.get("Recent Movement %"),
+        "Latest Velocity %/sec": qualification_record.get(
+            "Latest Velocity %/sec"
+        ),
+        "Latest Acceleration %/sec2": qualification_record.get(
+            "Latest Acceleration %/sec2"
+        ),
+    }
+    validated_metrics = {
+        key: _safe_float(value)
+        for key, value in lifecycle_metrics.items()
+    }
 
+    invalid_metrics = [
+        key for key, value in validated_metrics.items()
+        if value is None
+    ]
+    if invalid_metrics:
+        return insufficient(
+            "Invalid or missing lifecycle metrics: "
+            + ", ".join(invalid_metrics),
+            symbol,
+            len(observations),
+        )
+
+    v12_6 = _extract_v12_6(momentum_result, symbol)
     if not v12_6.get("Valid"):
-        return {
-            "Status": "INSUFFICIENT_EVIDENCE",
-            "Trading Symbol": symbol,
-            "Reconciliation": "INSUFFICIENT_EVIDENCE",
-            "Reason": v12_6.get("Reason"),
-            "Observation Count": len(observations),
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
+        return insufficient(
+            v12_6.get("Reason", "V12.6 evidence is invalid."),
+            symbol,
+            len(observations),
+        )
 
-    qualification = qualification_record.get(
-        "Qualification"
-    )
-
-    lifecycle_state = qualification_record.get(
-        "Lifecycle State"
-    )
-
-    latest_movement = qualification_record.get(
-        "Recent Movement %"
-    )
-
-    velocity = qualification_record.get(
-        "Latest Velocity %/sec"
-    )
-
-    acceleration = qualification_record.get(
-        "Latest Acceleration %/sec2"
-    )
+    qualification = qualification_record.get("Qualification")
+    lifecycle_state = qualification_record.get("Lifecycle State")
 
     reconciliation, reason = _reconcile(
         qualification=qualification,
         lifecycle_state=lifecycle_state,
-        overall_movement_pct=movement[
-            "Overall Movement %"
-        ],
-        latest_movement_pct=movement[
-            "Latest Movement %"
-        ],
-        v12_persistence=v12_6.get(
-            "Persistence"
-        ),
-        v12_confirmation=v12_6.get(
-            "Momentum Confirmation"
-        ),
+        overall_movement_pct=movement["Overall Movement %"],
+        latest_movement_pct=movement["Latest Movement %"],
+        v12_persistence=v12_6.get("Persistence"),
+        v12_confirmation=v12_6.get("Momentum Confirmation"),
     )
 
     return {
         "Status": "EVIDENCE_RECONCILIATION_COMPLETE",
-        "Trading Symbol": symbol,
-
-        # Existing analytical layers
+        "Trading Symbol": qualification_identity[0],
+        "Underlying": qualification_identity[1],
+        "Exchange": qualification_identity[2],
+        "Instrument Token": qualification_identity[3],
+        "Expiry": qualification_identity[4],
+        "Strike": qualification_identity[5],
+        "Option Type": qualification_identity[6],
         "Lifecycle State": lifecycle_state,
         "Qualification": qualification,
-        "V12.6 Persistence": v12_6.get(
-            "Persistence"
-        ),
-        "V12.6 Direction": v12_6.get(
-            "Direction"
-        ),
-        "V12.6 Confirmation": v12_6.get(
-            "Momentum Confirmation"
-        ),
-        "V12.6 Status": v12_6.get(
-            "Status"
-        ),
-
-        # B.2 detailed evidence
+        "V12.6 Persistence": v12_6.get("Persistence"),
+        "V12.6 Direction": v12_6.get("Direction"),
+        "V12.6 Confirmation": v12_6.get("Momentum Confirmation"),
+        "V12.6 Status": v12_6.get("Status"),
         "Observation Count": len(observations),
-        "First Price": movement.get(
-            "First Price"
-        ),
-        "Latest Price": movement.get(
-            "Latest Price"
-        ),
-        "Overall Movement %": movement.get(
-            "Overall Movement %"
-        ),
-        "Latest Movement %": movement.get(
-            "Latest Movement %"
-        ),
-
-        # V21.2.20 lifecycle evidence
-        "Recent Movement %": _safe_float(
-            latest_movement
-        ),
-        "Latest Velocity %/sec": _safe_float(
-            velocity
-        ),
-        "Latest Acceleration %/sec2": _safe_float(
-            acceleration
-        ),
-        "Peak Movement %": qualification_record.get(
-            "Peak Movement %"
-        ),
+        "First Price": movement.get("First Price"),
+        "Latest Price": movement.get("Latest Price"),
+        "Overall Movement %": movement.get("Overall Movement %"),
+        "Latest Movement %": movement.get("Latest Movement %"),
+        "Recent Movement %": validated_metrics["Recent Movement %"],
+        "Latest Velocity %/sec": validated_metrics["Latest Velocity %/sec"],
+        "Latest Acceleration %/sec2": validated_metrics[
+            "Latest Acceleration %/sec2"
+        ],
+        "Peak Movement %": qualification_record.get("Peak Movement %"),
         "Giveback From Peak %": qualification_record.get(
             "Giveback From Peak %"
         ),
-        "Current Recovery %": qualification_record.get(
-            "Current Recovery %"
-        ),
-        "Maximum Recovery %": qualification_record.get(
-            "Maximum Recovery %"
-        ),
-
-        # Reconciliation
+        "Current Recovery %": qualification_record.get("Current Recovery %"),
+        "Maximum Recovery %": qualification_record.get("Maximum Recovery %"),
         "Reconciliation": reconciliation,
         "Reason": reason,
-
-        # Safety boundary
         "Live Order": LIVE_ORDER,
         "Paper Trade": PAPER_TRADE,
     }
@@ -514,69 +585,50 @@ def reconcile_candidates(
     detailed_evidence: Dict[str, Any],
     momentum_result: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """
-    Reconcile all candidates contained in the
-    V21.2.20 qualification result.
+    """Reconcile qualified candidates after validating the input container."""
 
-    No ranking is performed.
-    No BUY/SELL decision is performed.
-    """
+    invalid = {
+        "Status": "INVALID_INPUT",
+        "Candidates": [],
+        "Live Order": LIVE_ORDER,
+        "Paper Trade": PAPER_TRADE,
+    }
 
     if not isinstance(qualification_result, dict):
-        return {
-            "Status": "INVALID_INPUT",
-            "Candidates": [],
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
+        return {**invalid, "Reason": "Qualification result is not a dictionary."}
 
-    if qualification_result.get(
-        "Status"
-    ) != "CANDIDATE_QUALIFICATION_COMPLETE":
-        return {
-            "Status": "INVALID_INPUT",
-            "Candidates": [],
-            "Reason": (
-                "Invalid V21.2.20 qualification status."
-            ),
-            "Live Order": LIVE_ORDER,
-            "Paper Trade": PAPER_TRADE,
-        }
+    if qualification_result.get("Status") != "CANDIDATE_QUALIFICATION_COMPLETE":
+        return {**invalid, "Reason": "Invalid V21.2.20 qualification status."}
 
-    qualified_candidates = qualification_result.get(
-        "Qualified Candidates",
-        [],
-    )
+    qualified_candidates = qualification_result.get("Qualified Candidates")
+    if not isinstance(qualified_candidates, list):
+        return {**invalid, "Reason": "Qualified Candidates must be a list."}
 
-    if not isinstance(
-        qualified_candidates,
-        list,
-    ):
-        qualified_candidates = []
+    symbols = []
+    for record in qualified_candidates:
+        if not isinstance(record, dict):
+            return {**invalid, "Reason": "A qualified candidate record is malformed."}
+        symbol = record.get("Trading Symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            return {**invalid, "Reason": "A qualified candidate has an invalid symbol."}
+        symbols.append(symbol)
 
-    results = []
+    if len(symbols) != len(set(symbols)):
+        return {**invalid, "Reason": "Duplicate qualified candidate symbols were supplied."}
 
-    for qualification_record in qualified_candidates:
-
-        result = reconcile_candidate(
-            qualification_record,
-            detailed_evidence,
-            momentum_result,
-        )
-
-        results.append(result)
+    results = [
+        reconcile_candidate(record, detailed_evidence, momentum_result)
+        for record in qualified_candidates
+    ]
 
     return {
         "Status": "EVIDENCE_RECONCILIATION_COMPLETE",
         "Candidates": results,
         "Candidate Count": len(results),
-        "Reconciliation Counts": _count_reconciliations(
-            results
-        ),
+        "Reconciliation Counts": _count_reconciliations(results),
         "Live Order": LIVE_ORDER,
         "Paper Trade": PAPER_TRADE,
     }
-
 
 def _count_reconciliations(
     results: List[Dict[str, Any]],

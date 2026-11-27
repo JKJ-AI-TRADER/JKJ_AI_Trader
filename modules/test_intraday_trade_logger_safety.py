@@ -163,6 +163,25 @@ class TradeLoggerSafetyTests(unittest.TestCase):
 
                 self.assertEqual(trade, before)
 
+    def test_malformed_cumulative_pnl_does_not_partially_mutate_trade(self):
+        trade = make_trade()
+        trade["Gross P&L"] = "invalid"
+        before = __import__("copy").deepcopy(trade)
+
+        try:
+            result = record_sell_event(
+                trade, price=110, quantity=1, gross_pnl=10
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            self.assertEqual(trade, before)
+            self.fail(
+                "record_sell_event raised instead of safely rejecting "
+                f"the malformed trade: {exc}"
+            )
+
+        self.assertEqual(result["Status"], "ERROR")
+        self.assertEqual(trade, before)
+
     def test_valid_partial_sell_updates_pnl_and_quantity(self):
         trade = make_trade()
 
@@ -183,6 +202,35 @@ class TradeLoggerSafetyTests(unittest.TestCase):
         self.assertEqual(trade["Slippage"], 0.5)
         self.assertEqual(trade["Net P&L"], 18.5)
 
+    def test_buy_event_rejects_fractional_quantity_without_mutation(self):
+        from modules.intraday_trade_logger import record_buy_event
+
+        for quantity in (1.5, True, float("nan"), float("inf")):
+            with self.subTest(quantity=quantity):
+                trade = make_trade()
+                before = __import__("copy").deepcopy(trade)
+
+                result = record_buy_event(
+                    trade, price=101.0, quantity=quantity
+                )
+
+                self.assertEqual(result["Status"], "ERROR")
+                self.assertEqual(trade, before)
+
+    def test_buy_event_rejects_non_finite_or_invalid_price_without_mutation(self):
+        from modules.intraday_trade_logger import record_buy_event
+
+        for price in (float("nan"), float("inf"), float("-inf"), True, 0, -1):
+            with self.subTest(price=price):
+                trade = make_trade()
+                before = __import__("copy").deepcopy(trade)
+
+                result = record_buy_event(
+                    trade, price=price, quantity=1
+                )
+
+                self.assertEqual(result["Status"], "ERROR")
+                self.assertEqual(trade, before)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

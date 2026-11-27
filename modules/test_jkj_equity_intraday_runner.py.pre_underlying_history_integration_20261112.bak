@@ -1,0 +1,128 @@
+import unittest
+
+import pandas as pd
+
+from modules.jkj_equity_intraday_runner import (
+    _candidate_is_intraday_eligible,
+    _is_valid_candidate,
+    _normalise_symbol,
+    process_equity_candidates,
+)
+
+
+class TestJKJEquityIntradayRunner(unittest.TestCase):
+
+    def test_normalise_symbol(self):
+        self.assertEqual(_normalise_symbol("RELIANCE"), "RELIANCE")
+        self.assertEqual(_normalise_symbol("reliance.ns"), "RELIANCE")
+        self.assertEqual(_normalise_symbol("  INFY  "), "INFY")
+
+    def test_candidate_validation(self):
+        self.assertTrue(
+            _is_valid_candidate(
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                }
+            )
+        )
+
+        self.assertFalse(_is_valid_candidate({}))
+        self.assertFalse(_is_valid_candidate(None))
+
+    def test_candidate_eligibility(self):
+        self.assertTrue(
+            _candidate_is_intraday_eligible(
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                }
+            )
+        )
+
+        self.assertTrue(
+            _candidate_is_intraday_eligible(
+                {
+                    "Symbol": "INFY",
+                    "Final Action": "WATCH FOR BUY",
+                }
+            )
+        )
+
+        self.assertFalse(
+            _candidate_is_intraday_eligible(
+                {
+                    "Symbol": "TCS",
+                    "Final Action": "WAIT",
+                }
+            )
+        )
+
+    def test_invalid_candidates_are_rejected_without_exception(self):
+        result = process_equity_candidates(
+            candidates=[
+                {},
+                None,
+                {
+                    "Symbol": "TCS",
+                    "Final Action": "WAIT",
+                },
+            ],
+            history_by_symbol={},
+        )
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATES")
+        self.assertEqual(result["Qualified Count"], 0)
+        self.assertEqual(result["Rejected Count"], 3)
+
+    def test_missing_history_is_rejected(self):
+        result = process_equity_candidates(
+            candidates=[
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "BUY NOW",
+                }
+            ],
+            history_by_symbol={},
+        )
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATES")
+        self.assertEqual(result["Qualified Count"], 0)
+        self.assertEqual(result["Rejected Count"], 1)
+        self.assertEqual(
+            result["Rejected Candidates"][0]["Stage"],
+            "INTRADAY_DATA",
+        )
+
+    def test_wait_candidate_does_not_enter_intraday_pipeline(self):
+        history = pd.DataFrame(
+            {
+                "Open": [100.0] * 20,
+                "High": [101.0] * 20,
+                "Low": [99.0] * 20,
+                "Close": [100.0] * 20,
+                "Volume": [100000] * 20,
+            }
+        )
+
+        result = process_equity_candidates(
+            candidates=[
+                {
+                    "Symbol": "RELIANCE",
+                    "Final Action": "WAIT",
+                }
+            ],
+            history_by_symbol={"RELIANCE": history},
+        )
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATES")
+        self.assertEqual(result["Qualified Count"], 0)
+        self.assertEqual(result["Rejected Count"], 1)
+        self.assertEqual(
+            result["Rejected Candidates"][0]["Stage"],
+            "SCANNER_ELIGIBILITY",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

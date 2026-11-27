@@ -74,6 +74,17 @@ def evaluate_paper_trade_qualification(
             }
 
     # -----------------------------------------------------
+    instrument_token = exit_qualification.get("Instrument Token")
+    if "Instrument Token" in exit_qualification and (
+        isinstance(instrument_token, bool)
+        or not isinstance(instrument_token, int)
+        or instrument_token <= 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": "Instrument Token must be a positive integer",
+        }
+
     # Controlled paper-trade permission
     # -----------------------------------------------------
 
@@ -118,6 +129,12 @@ def evaluate_paper_trade_qualification(
         "Expiry": exit_qualification["Expiry"],
         "Strike": exit_qualification["Strike"],
         "Option Type": exit_qualification["Option Type"],
+
+        **(
+            {"Instrument Token": instrument_token}
+            if "Instrument Token" in exit_qualification
+            else {}
+        ),
 
         "Entry Price": exit_qualification["Entry Price"],
         "Stop Price": exit_qualification["Stop Price"],

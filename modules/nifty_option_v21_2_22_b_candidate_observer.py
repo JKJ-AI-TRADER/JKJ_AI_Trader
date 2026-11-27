@@ -120,16 +120,43 @@ def run_v21_2_22_b(
 
     market_result = get_market_session_state(current_time=now)
 
+    allowed_session_states = {
+        "BEFORE_PRE_MARKET",
+        "PRE_MARKET",
+        "MARKET_SESSION",
+        "MARKET_CLOSED",
+    }
+
     if not isinstance(market_result, dict):
         return {
             "Status": "MARKET_SESSION_CHECK_FAILED",
+            "Reason": "Invalid market-session result.",
             "Live Order": LIVE_ORDER,
             "Paper Trade": PAPER_TRADE,
+            "Execution Performed": False,
         }
 
     session_state = market_result.get("Session State")
+    market_status = market_result.get("Status")
 
     print(f"Market Session: {session_state}")
+    print(f"Market Check Status: {market_status}")
+
+    if (
+        market_status != "EVALUATED"
+        or session_state not in allowed_session_states
+    ):
+        print("Candidate observer is not active: market check not validated.")
+
+        return {
+            "Status": "CANDIDATE_OBSERVER_NOT_ACTIVE",
+            "Market Session": session_state,
+            "Market Check Status": market_status,
+            "Current IST": now.isoformat(),
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": PAPER_TRADE,
+            "Execution Performed": False,
+        }
 
     if session_state != "MARKET_SESSION":
         print("Candidate observer is not active.")
@@ -160,18 +187,30 @@ def run_v21_2_22_b(
             current_time=cycle_now
         )
 
+        if not isinstance(cycle_session, dict):
+            print("Market-session check returned an invalid result; stopping.")
+            break
+
+        cycle_status = cycle_session.get("Status")
         cycle_state = cycle_session.get("Session State")
 
         print()
         print("-" * 78)
         print(f"CYCLE {cycle_number}/{max_cycles}")
         print(f"Cycle IST: {cycle_now.isoformat()}")
+        print(f"Market Check Status: {cycle_status}")
         print(f"Market Session: {cycle_state}")
         print("-" * 78)
 
+        if (
+            cycle_status != "EVALUATED"
+            or cycle_state not in allowed_session_states
+        ):
+            print("Market-session check not validated; stopping observation.")
+            break
+
         if cycle_state != "MARKET_SESSION":
             print("Market session ended. Stopping candidate observation.")
-
             break
 
         # --------------------------------------------------------

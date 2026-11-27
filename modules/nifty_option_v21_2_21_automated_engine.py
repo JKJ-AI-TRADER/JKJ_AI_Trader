@@ -56,6 +56,25 @@ D.1 is an authorization boundary:
 
 from typing import Any, Dict
 
+from modules.nifty_option_contract_identity import (
+    normalise_contract_identity,
+)
+from uuid import uuid4
+
+from modules.nifty_option_v21_2_21_automatic_paper_selector import (
+    DEFAULT_CAPITAL_ALLOCATION,
+    list_automatic_paper_candidates,
+    validate_fresh_entry_quote,
+)
+
+from modules.jkj_v21_2_21_buyability_scan import scan_buyability
+
+from modules.paper_trade_id_registry import (
+    register_trade_id,
+    DuplicateTradeIDError,
+    TradeIDRegistryError,
+)
+
 from modules.intraday_zerodha_session_manager import (
     get_kite_session,
 )
@@ -76,6 +95,10 @@ from modules.nifty_option_v21_2_22_b_candidate_refresh_v2 import (
     refresh_developing_candidates_v2,
 )
 
+from modules.nifty_option_v21_2_22_b_nifty_entry_filter import (
+    filter_nifty_entry_candidates,
+)
+
 from modules.nifty_option_v21_2_22_b1_candidate_selection import (
     select_candidates,
 )
@@ -86,6 +109,10 @@ from modules.nifty_option_v21_2_22_b1_to_v21_2_16_adapter import (
 
 from modules.nifty_option_v21_2_22_b2_detailed_evidence import (
     collect_detailed_evidence,
+)
+
+from modules.nifty_option_v21_2_22_b2_momentum_adapter import (
+    build_unified_observation_from_detailed_evidence,
 )
 
 from modules.nifty_option_v21_2_15_momentum_bridge import (
@@ -120,6 +147,14 @@ from modules.nifty_option_v21_2_17_risk_stop_targets import (
     evaluate_real_market_risk_stop_targets,
 )
 
+from modules.nifty_option_v21_2_v14_5_paper_handoff import (
+    create_v21_2_v14_5_paper_handoff,
+)
+
+from modules.nifty_option_v17_5_zerodha_contract_validation import (
+    validate_zerodha_contract,
+)
+
 
 LIVE_ORDER = False
 PAPER_TRADE = False
@@ -134,6 +169,20 @@ def _safety_result(status: str, **extra) -> Dict[str, Any]:
     }
     result.update(extra)
     return result
+
+
+def _d1_authorization_count_status(
+    authorized_count: int,
+    d1_accepted_count: int,
+) -> str:
+    """Return the safe decision for D.1 authorization counts."""
+    if authorized_count == 0:
+        return "NO_D1_AUTHORIZED_CANDIDATES"
+
+    if authorized_count != d1_accepted_count:
+        return "D1_AUTHORIZATION_COUNT_MISMATCH"
+
+    return "D1_AUTHORIZATION_COUNTS_MATCH"
 
 
 def _build_authorized_qualification_result(
@@ -206,26 +255,734 @@ def _build_authorized_qualification_result(
     }
 
 
+def _prepare_automatic_paper_trade(
+    d1_authorized_b1_result: Dict[str, Any],
+    risk_result: Dict[str, Any],
+    kite,
+) -> Dict[str, Any]:
+    """
+    Prepare one automatic paper-trade handoff without executing it.
+
+    Selection is rank-preserving and fail-closed. The selected contract must
+    receive a fresh exact-contract quote, pass fresh-entry validation, and
+    produce a whole-lot quantity before a Trade ID is registered.
+
+    The existing _attempt_optional_paper_handoff() remains the final safety
+    boundary and is responsible for the actual paper-trade handoff.
+    """
+    def rejected(status: str, **extra) -> Dict[str, Any]:
+        result = {
+            "Status": status,
+            "Paper Trade Prepared": False,
+            "Trade Executed": False,
+            "Paper Trade Created": False,
+            "Live Order": False,
+        }
+        result.update(extra)
+        return result
+
+    if kite is None:
+        return rejected(
+            "AUTOMATIC_PAPER_PREPARATION_KITE_REQUIRED",
+        )
+
+    candidate_list = list_automatic_paper_candidates(
+        d1_authorized_b1_result,
+        risk_result,
+    )
+
+    if not isinstance(candidate_list, dict):
+        return rejected(
+            "AUTOMATIC_PAPER_CANDIDATE_LIST_INVALID",
+            Candidate_List=candidate_list,
+        )
+
+    if candidate_list.get("Status") != (
+        "AUTOMATIC_CANDIDATE_LIST_COMPLETE"
+    ):
+        return rejected(
+            candidate_list.get(
+                "Status",
+                "AUTOMATIC_SELECTION_REJECTED",
+            ),
+            Candidate_List=candidate_list,
+        )
+
+    candidates = candidate_list.get("Candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return rejected(
+            "AUTOMATIC_PAPER_NO_ELIGIBLE_CANDIDATE",
+            Candidate_List=candidate_list,
+        )
+
+    selected = candidates[0]
+    if not isinstance(selected, dict):
+        return rejected(
+            "AUTOMATIC_PAPER_SELECTED_CANDIDATE_INVALID",
+            Selected_Candidate=selected,
+        )
+
+    candidate = selected.get("Candidate")
+    risk_contract = selected.get("Risk Contract")
+
+    if (
+        not isinstance(candidate, dict)
+        or not isinstance(risk_contract, dict)
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_SELECTED_CONTRACT_INVALID",
+            Selected_Candidate=selected,
+        )
+
+    trading_symbol = candidate.get("Trading Symbol")
+    instrument_token = risk_contract.get("Instrument Token")
+
+    if (
+        not isinstance(trading_symbol, str)
+        or not trading_symbol.strip()
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_TRADING_SYMBOL_INVALID",
+            Candidate=candidate,
+            Risk_Contract=risk_contract,
+        )
+
+    if (
+        isinstance(instrument_token, bool)
+        or not isinstance(instrument_token, int)
+        or instrument_token <= 0
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_INSTRUMENT_TOKEN_INVALID",
+            Candidate=candidate,
+            Risk_Contract=risk_contract,
+        )
+
+    try:
+        instruments = kite.instruments("NFO")
+    except Exception as exc:
+        return rejected(
+            "AUTOMATIC_PAPER_NFO_MASTER_FETCH_FAILED",
+            Trading_Symbol=trading_symbol,
+            Error=f"{type(exc).__name__}: {exc}",
+        )
+
+    if not isinstance(instruments, list):
+        return rejected(
+            "AUTOMATIC_PAPER_NFO_MASTER_INVALID",
+            Trading_Symbol=trading_symbol,
+        )
+
+    instrument_matches = [
+        item
+        for item in instruments
+        if (
+            isinstance(item, dict)
+            and item.get("tradingsymbol") == trading_symbol
+        )
+    ]
+
+    if len(instrument_matches) != 1:
+        return rejected(
+            "AUTOMATIC_PAPER_CURRENT_CONTRACT_NOT_UNIQUE",
+            Trading_Symbol=trading_symbol,
+            Match_Count=len(instrument_matches),
+        )
+
+    current_instrument = instrument_matches[0]
+    lot_size = current_instrument.get("lot_size")
+
+    try:
+        instrument_strike = float(current_instrument.get("strike"))
+    except (TypeError, ValueError, OverflowError):
+        return rejected(
+            "AUTOMATIC_PAPER_CURRENT_CONTRACT_IDENTITY_INVALID",
+            Trading_Symbol=trading_symbol,
+            Current_Instrument=current_instrument,
+        )
+
+    risk_expiry = risk_contract.get("Expiry")
+    current_expiry = current_instrument.get("expiry")
+
+    if hasattr(risk_expiry, "isoformat"):
+        risk_expiry = risk_expiry.isoformat()
+    if hasattr(current_expiry, "isoformat"):
+        current_expiry = current_expiry.isoformat()
+
+    if (
+        current_instrument.get("name") != "NIFTY"
+        or current_instrument.get("instrument_type")
+        != risk_contract.get("Option Type")
+        or str(current_expiry).strip() != str(risk_expiry).strip()
+        or instrument_strike != float(risk_contract.get("Strike"))
+        or current_instrument.get("instrument_token")
+        != instrument_token
+        or isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_CURRENT_CONTRACT_IDENTITY_MISMATCH",
+            Trading_Symbol=trading_symbol,
+            Current_Instrument=current_instrument,
+            Risk_Contract=risk_contract,
+        )
+
+    expected_contract = {
+        "tradingsymbol": trading_symbol,
+        "instrument_token": instrument_token,
+        "expiry": current_instrument.get("expiry"),
+        "strike": float(risk_contract.get("Strike")),
+        "instrument_type": risk_contract.get("Option Type"),
+        "lot_size": lot_size,
+    }
+
+    try:
+        contract_validation = validate_zerodha_contract(
+            instruments,
+            expected_contract,
+        )
+    except Exception as exc:
+        return rejected(
+            "AUTOMATIC_PAPER_CONTRACT_VALIDATOR_ERROR",
+            Trading_Symbol=trading_symbol,
+            Error=f"{type(exc).__name__}: {exc}",
+        )
+
+    if (
+        not isinstance(contract_validation, dict)
+        or contract_validation.get("Status") != "CONTRACT_VALIDATED"
+        or contract_validation.get("Order Placement Permitted") is not False
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_CONTRACT_VALIDATION_FAILED",
+            Trading_Symbol=trading_symbol,
+            Contract_Validation=contract_validation,
+        )
+
+    try:
+        quote_result = kite.quote(
+            [f"NFO:{trading_symbol}"]
+        )
+    except Exception as exc:
+        return rejected(
+            "AUTOMATIC_PAPER_FRESH_QUOTE_FAILED",
+            Trading_Symbol=trading_symbol,
+            Error=f"{type(exc).__name__}: {exc}",
+        )
+
+    if not isinstance(quote_result, dict):
+        return rejected(
+            "AUTOMATIC_PAPER_FRESH_QUOTE_INVALID",
+            Trading_Symbol=trading_symbol,
+            Quote_Result=quote_result,
+        )
+
+    validated_quote = validate_fresh_entry_quote(
+        quote_response=quote_result,
+        trading_symbol=trading_symbol,
+        instrument_token=instrument_token,
+        risk_contract=risk_contract,
+        lot_size=lot_size,
+        max_age_seconds=15,
+        capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+    )
+
+    if not isinstance(validated_quote, dict):
+        return rejected(
+            "AUTOMATIC_PAPER_FRESH_QUOTE_VALIDATION_INVALID",
+            Trading_Symbol=trading_symbol,
+            Validation_Result=validated_quote,
+        )
+
+    if validated_quote.get("Status") != (
+        "FRESH_ENTRY_QUOTE_VALIDATED"
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_FRESH_QUOTE_REJECTED",
+            Trading_Symbol=trading_symbol,
+            Validation_Result=validated_quote,
+        )
+
+    sizing = validated_quote.get("Sizing Result")
+    quantity = validated_quote.get("Quantity")
+
+    if (
+        not isinstance(sizing, dict)
+        or isinstance(quantity, bool)
+        or not isinstance(quantity, int)
+        or quantity <= 0
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_SIZING_INVALID",
+            Trading_Symbol=trading_symbol,
+            Validation_Result=validated_quote,
+        )
+
+    trade_id = f"JKJ-PAPER-{uuid4().hex.upper()}"
+
+    try:
+        registered = register_trade_id(trade_id)
+    except DuplicateTradeIDError as exc:
+        return rejected(
+            "AUTOMATIC_PAPER_TRADE_ID_DUPLICATE",
+            Trading_Symbol=trading_symbol,
+            Trade_ID=trade_id,
+            Error=str(exc),
+        )
+    except TradeIDRegistryError as exc:
+        return rejected(
+            "AUTOMATIC_PAPER_TRADE_ID_REGISTRY_FAILED",
+            Trading_Symbol=trading_symbol,
+            Trade_ID=trade_id,
+            Error=str(exc),
+        )
+
+    if registered is not True:
+        return rejected(
+            "AUTOMATIC_PAPER_TRADE_ID_REGISTRATION_NOT_CONFIRMED",
+            Trading_Symbol=trading_symbol,
+            Trade_ID=trade_id,
+        )
+
+    return {
+        "Status": "AUTOMATIC_PAPER_PREPARATION_COMPLETE",
+        "Paper Trade Prepared": True,
+        "Selected Candidate": candidate,
+        "Risk Contract": risk_contract,
+        "Fresh Quote Validation": validated_quote,
+        "Fresh Risk Contract": validated_quote.get(
+            "Fresh Risk Contract"
+        ),
+        "Fresh Entry Price": validated_quote.get(
+            "Fresh Entry Price"
+        ),
+        "Sizing Result": sizing,
+        "Quantity": quantity,
+        "Trading Symbol": trading_symbol,
+        "Trade ID": trade_id,
+        "Trade ID Registered": True,
+        "Trade Executed": False,
+        "Paper Trade Created": False,
+        "Live Order": False,
+    }
+
+
+def _attempt_optional_paper_handoff(
+    risk_result: Dict[str, Any],
+    paper_trade_enabled: bool,
+    paper_trade_symbol: str = None,
+    paper_trade_quantity: int = None,
+    paper_trade_id: str = None,
+    kite=None,
+    detailed_evidence: Dict[str, Any] = None,
+) -> Dict[str, Any]:
+    """Validate and perform only the explicitly requested paper handoff."""
+
+    def blocked(status: str, **extra) -> Dict[str, Any]:
+        result = _safety_result(status, **extra)
+        result.update({
+            "Paper Trade Opened": False,
+            "Paper Handoff Result": extra.get("Paper_Handoff_Result"),
+            "Execution Performed": False,
+            "Paper Execution Performed": False,
+            "Live Order Execution Performed": False,
+            "BUY/SELL Executed": False,
+        })
+        return result
+
+    if not isinstance(paper_trade_enabled, bool):
+        return blocked("PAPER_TRADE_FLAG_INVALID")
+
+    if not paper_trade_enabled:
+        return {
+            "Status": "PAPER_HANDOFF_NOT_REQUESTED",
+            "Paper Trade Opened": False,
+            "Paper Handoff Result": None,
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": False,
+            "Execution Performed": False,
+            "Paper Execution Performed": False,
+            "Live Order Execution Performed": False,
+            "BUY/SELL Executed": False,
+        }
+
+    # Independent module-level safety gate: an explicit request alone
+    # must not override the global paper-trading safety switch.
+    if PAPER_TRADE is not True:
+        return blocked(
+            "PAPER_HANDOFF_BLOCKED_MODULE_PAPER_TRADE_FLAG",
+            Risk_Result=risk_result,
+        )
+
+    if LIVE_ORDER is not False:
+        return blocked(
+            "PAPER_HANDOFF_BLOCKED_LIVE_ORDER_FLAG",
+            Risk_Result=risk_result,
+        )
+
+    if not isinstance(paper_trade_symbol, str) or not paper_trade_symbol.strip():
+        return blocked("PAPER_HANDOFF_SYMBOL_REQUIRED", Risk_Result=risk_result)
+
+    if (
+        isinstance(paper_trade_quantity, bool)
+        or not isinstance(paper_trade_quantity, int)
+        or paper_trade_quantity <= 0
+    ):
+        return blocked("PAPER_HANDOFF_QUANTITY_INVALID", Risk_Result=risk_result)
+
+    if not isinstance(paper_trade_id, str) or not paper_trade_id.strip():
+        return blocked("PAPER_HANDOFF_TRADE_ID_REQUIRED", Risk_Result=risk_result)
+
+    if (
+        not isinstance(risk_result, dict)
+        or risk_result.get("Status") != "RISK_STOP_TARGETS_COMPLETE"
+    ):
+        return blocked("PAPER_HANDOFF_RISK_RESULT_INVALID", Risk_Result=risk_result)
+
+    contract_results = risk_result.get("Results")
+    if not isinstance(contract_results, list):
+        return blocked("PAPER_HANDOFF_RISK_RESULTS_INVALID", Risk_Result=risk_result)
+
+    matches = [
+        item for item in contract_results
+        if (
+            isinstance(item, dict)
+            and item.get("Status") == "RISK_STOP_TARGETS_COMPLETE"
+            and item.get("Trading Symbol") == paper_trade_symbol
+        )
+    ]
+
+    if len(matches) != 1:
+        return blocked(
+            "PAPER_HANDOFF_CONTRACT_NOT_UNIQUE",
+            Risk_Result=risk_result,
+            Requested_Trading_Symbol=paper_trade_symbol,
+            Match_Count=len(matches),
+        )
+
+    # Verify the selected contract against the evidence already collected.
+    if kite is None:
+        return blocked("PAPER_HANDOFF_KITE_SESSION_REQUIRED")
+
+    if (
+        not isinstance(detailed_evidence, dict)
+        or detailed_evidence.get("Status")
+        not in {"COMPLETE", "DETAILED_EVIDENCE_COMPLETE"}
+    ):
+        return blocked(
+            "PAPER_HANDOFF_DETAILED_EVIDENCE_INVALID",
+            Detailed_Evidence=detailed_evidence,
+        )
+
+    observations = detailed_evidence.get("Observations")
+    history = (
+        observations.get(paper_trade_symbol)
+        if isinstance(observations, dict)
+        else None
+    )
+    if not isinstance(history, list) or not history:
+        return blocked(
+            "PAPER_HANDOFF_CONTRACT_EVIDENCE_MISSING",
+            Requested_Trading_Symbol=paper_trade_symbol,
+        )
+
+    def expiry_key(value):
+        if value is None:
+            return None
+        if hasattr(value, "isoformat"):
+            value = value.isoformat()
+        return str(value).strip()
+
+    contract = matches[0]
+
+    risk_identity, risk_identity_error = (
+        normalise_contract_identity(contract)
+    )
+
+    if risk_identity_error or risk_identity[2] != "NFO":
+        return blocked(
+            "PAPER_HANDOFF_RISK_CONTRACT_IDENTITY_INVALID",
+            Reason=(
+                risk_identity_error
+                or "Risk contract Exchange must be NFO."
+            ),
+            Risk_Contract=contract,
+        )
+
+    risk_expiry = expiry_key(contract.get("Expiry"))
+    risk_strike = contract.get("Strike")
+    risk_option_type = contract.get("Option Type")
+
+    if (
+        contract.get("Underlying") != "NIFTY"
+        or risk_expiry is None
+        or isinstance(risk_strike, bool)
+        or not isinstance(risk_strike, (int, float))
+        or risk_option_type not in {"CE", "PE"}
+    ):
+        return blocked(
+            "PAPER_HANDOFF_RISK_CONTRACT_IDENTITY_INVALID",
+            Risk_Contract=contract,
+        )
+
+    try:
+        import math
+        risk_strike = float(risk_strike)
+        if not math.isfinite(risk_strike):
+            raise ValueError("Risk strike is not finite")
+    except (TypeError, ValueError, OverflowError):
+        return blocked(
+            "PAPER_HANDOFF_RISK_CONTRACT_IDENTITY_INVALID",
+            Risk_Contract=contract,
+        )
+
+    evidence_token = risk_identity[3]
+
+    for record in history:
+        if not isinstance(record, dict):
+            return blocked(
+                "PAPER_HANDOFF_CONTRACT_EVIDENCE_INVALID",
+                Evidence_Record=record,
+            )
+
+        evidence_identity, evidence_error = (
+            normalise_contract_identity(record)
+        )
+
+        if evidence_error:
+            return blocked(
+                "PAPER_HANDOFF_CONTRACT_EVIDENCE_INVALID",
+                Evidence_Record=record,
+                Reason=evidence_error,
+            )
+
+        if evidence_identity != risk_identity:
+            return blocked(
+                "PAPER_HANDOFF_EVIDENCE_RISK_IDENTITY_MISMATCH",
+                Evidence_Record=record,
+                Risk_Contract=contract,
+            )
+
+    try:
+        instruments = kite.instruments("NFO")
+    except Exception as exc:
+        return blocked(
+            "PAPER_HANDOFF_NFO_MASTER_FETCH_FAILED",
+            Error_Type=type(exc).__name__,
+            Error=str(exc),
+        )
+
+    if not isinstance(instruments, list):
+        return blocked("PAPER_HANDOFF_NFO_MASTER_INVALID")
+
+    instrument_matches = [
+        item for item in instruments
+        if (
+            isinstance(item, dict)
+            and item.get("tradingsymbol") == paper_trade_symbol
+        )
+    ]
+
+    if len(instrument_matches) != 1:
+        return blocked(
+            "PAPER_HANDOFF_CURRENT_CONTRACT_NOT_UNIQUE",
+            Match_Count=len(instrument_matches),
+        )
+
+    instrument = instrument_matches[0]
+    lot_size = instrument.get("lot_size")
+
+    try:
+        instrument_strike = float(instrument.get("strike"))
+    except (TypeError, ValueError, OverflowError):
+        return blocked(
+            "PAPER_HANDOFF_CURRENT_CONTRACT_IDENTITY_MISMATCH",
+            Current_Instrument=instrument,
+            Risk_Contract=contract,
+        )
+
+    if (
+        not math.isfinite(instrument_strike)
+        or instrument.get("name") != "NIFTY"
+        or instrument.get("exchange") != risk_identity[2]
+        or instrument.get("instrument_type") != risk_option_type
+        or expiry_key(instrument.get("expiry")) != risk_expiry
+        or isinstance(instrument.get("strike"), bool)
+        or not isinstance(instrument.get("strike"), (int, float))
+        or instrument_strike != risk_strike
+        or isinstance(instrument.get("instrument_token"), bool)
+        or not isinstance(instrument.get("instrument_token"), int)
+        or instrument.get("instrument_token") <= 0
+        or instrument.get("instrument_token") != evidence_token
+        or isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+    ):
+        return blocked(
+            "PAPER_HANDOFF_CURRENT_CONTRACT_IDENTITY_MISMATCH",
+            Current_Instrument=instrument,
+            Risk_Contract=contract,
+        )
+
+    expected_contract = {
+        "tradingsymbol": paper_trade_symbol,
+        "instrument_token": evidence_token,
+        "expiry": instrument.get("expiry"),
+        "strike": risk_strike,
+        "instrument_type": risk_option_type,
+        "lot_size": lot_size,
+    }
+
+    try:
+        contract_validation = validate_zerodha_contract(
+            instruments,
+            expected_contract,
+        )
+    except Exception as exc:
+        return blocked(
+            "PAPER_HANDOFF_CONTRACT_VALIDATOR_ERROR",
+            Error_Type=type(exc).__name__,
+        )
+
+    if (
+        not isinstance(contract_validation, dict)
+        or contract_validation.get("Status") != "CONTRACT_VALIDATED"
+        or contract_validation.get("Order Placement Permitted") is not False
+    ):
+        return blocked(
+            "PAPER_HANDOFF_CONTRACT_VALIDATION_FAILED",
+            Contract_Validation=contract_validation,
+        )
+
+    if paper_trade_quantity % lot_size != 0:
+        return blocked(
+            "PAPER_HANDOFF_QUANTITY_NOT_LOT_MULTIPLE",
+            Requested_Quantity=paper_trade_quantity,
+            Verified_Lot_Size=lot_size,
+            Contract_Validation=contract_validation,
+        )
+
+    handoff_result = create_v21_2_v14_5_paper_handoff(
+        risk_stop_targets_contract=contract,
+        trade_id=paper_trade_id,
+        quantity=paper_trade_quantity,
+        instrument_token=evidence_token,
+    )
+
+    if (
+        not isinstance(handoff_result, dict)
+        or handoff_result.get("Status") != "V21_2_V14_5_PAPER_HANDOFF_COMPLETE"
+    ):
+        return blocked(
+            "PAPER_HANDOFF_REJECTED",
+            Risk_Result=risk_result,
+            Paper_Handoff_Result=handoff_result,
+        )
+
+    downstream = handoff_result.get("V17.8.7 Handoff")
+    trade = downstream.get("Trade") if isinstance(downstream, dict) else None
+
+    trade_matches = (
+        isinstance(trade, dict)
+        and trade.get("Status") == "OPEN"
+        and trade.get("Trade ID") == paper_trade_id
+        and trade.get("Symbol") == paper_trade_symbol
+        and trade.get("Original Quantity") == paper_trade_quantity
+        and not isinstance(trade.get("Original Quantity"), bool)
+        and trade.get("Instrument Token") == evidence_token
+        and not isinstance(trade.get("Instrument Token"), bool)
+    )
+
+    if not trade_matches:
+        return blocked(
+            "PAPER_HANDOFF_TRADE_RECORD_MISMATCH",
+            Paper_Handoff_Result=handoff_result,
+            Trade_Record=trade,
+            Requested_Trade_ID=paper_trade_id,
+            Requested_Trading_Symbol=paper_trade_symbol,
+            Requested_Quantity=paper_trade_quantity,
+            Warning=(
+                "A downstream record may have been created. Inspect it; "
+                "do not retry automatically."
+            ),
+        )
+
+    return {
+        "Status": "PAPER_HANDOFF_OPENED",
+        "Paper Trade Opened": True,
+        "Paper Handoff Result": handoff_result,
+        "Contract Validation": contract_validation,
+        "Verified Lot Size": lot_size,
+        "Live Order": LIVE_ORDER,
+        "Paper Trade": True,
+        "Execution Performed": False,
+        "Paper Execution Performed": True,
+        "Live Order Execution Performed": False,
+        "BUY/SELL Executed": False,
+    }
+
+
 def run_v21_2_21_automated_engine(
     interval_seconds: int = 15,
     max_observations: int = 4,
     strikes_each_side: int = 10,
     current_time=None,
+    paper_trade_enabled: bool = False,
+    paper_trade_symbol: str = None,
+    paper_trade_quantity: int = None,
+    paper_trade_id: str = None,
+    buyability_scan_enabled: bool = False,
+    observation_store=None,
+    lifecycle_store=None,
+    recovery_journey_store=None,
 ) -> Dict[str, Any]:
     """
-    Run the V21.2.21 automated observation-to-risk pipeline.
+    Run the V21.2.21 observation-to-risk pipeline.
 
-    This version deliberately stops before any execution.
+    Paper execution is opt-in and requires an explicitly
+    selected contract, positive integer quantity, and trade ID.
+    Live orders remain disabled.
     """
+
+    # Reject non-Boolean flags before any market or broker access.
+    if not isinstance(paper_trade_enabled, bool):
+        return _safety_result(
+            "PAPER_TRADE_FLAG_INVALID",
+            Paper_Trade_Requested=paper_trade_enabled,
+            Paper_Execution_Performed=False,
+            Live_Order_Execution_Performed=False,
+        )
+
+    if not isinstance(buyability_scan_enabled, bool):
+        return _safety_result(
+            "BUYABILITY_SCAN_FLAG_INVALID",
+            Buyability_Scan_Requested=buyability_scan_enabled,
+            Execution_Performed=False,
+        )
+
+    if buyability_scan_enabled and paper_trade_enabled:
+        return _safety_result(
+            "BUYABILITY_SCAN_PAPER_TRADE_CONFLICT",
+            Reason="Read-only buyability scan cannot be combined with paper-trade mode.",
+            Execution_Performed=False,
+        )
 
     print()
     print("=" * 75)
     print("JKJ AI TRADER — V21.2.21 AUTOMATED ENGINE")
     print("=" * 75)
-    print("Mode: OBSERVATION / EVIDENCE / DECISION / RISK ONLY")
+    print(
+        "Mode:",
+        "PAPER TRADE (OPT-IN)" if paper_trade_enabled
+        else "OBSERVATION / EVIDENCE / DECISION / RISK ONLY",
+    )
     print("Live Order:", LIVE_ORDER)
-    print("Paper Trade:", PAPER_TRADE)
+    print("Paper Trade Requested:", paper_trade_enabled)
     print()
+
+    paper_handoff_result = None
+    paper_trade_opened = False
 
     # ---------------------------------------------------------
     # 1. Zerodha session
@@ -267,9 +1024,27 @@ def run_v21_2_21_automated_engine(
             Market_Session_Result=market_session_result,
         )
 
-    session_state = market_session_result.get(
-        "Session State"
-    )
+    if market_session_result.get("Status") != "EVALUATED":
+        return _safety_result(
+            "MARKET_SESSION_NOT_READY",
+            Market_Session_Result=market_session_result,
+        )
+
+    session_state = market_session_result.get("Session State")
+
+    allowed_session_states = {
+        "BEFORE_PRE_MARKET",
+        "PRE_MARKET",
+        "MARKET_SESSION",
+        "MARKET_CLOSED",
+    }
+
+    if session_state not in allowed_session_states:
+        return _safety_result(
+            "MARKET_SESSION_NOT_READY",
+            Market_Session=session_state,
+            Market_Session_Result=market_session_result,
+        )
 
     print("Market Session:", session_state)
 
@@ -295,6 +1070,9 @@ def run_v21_2_21_automated_engine(
         interval_seconds=interval_seconds,
         max_observations=max_observations,
         strikes_each_side=strikes_each_side,
+        observation_store=observation_store,
+        lifecycle_store=lifecycle_store,
+        recovery_journey_store=recovery_journey_store,
     )
 
     if not isinstance(observer_result, dict):
@@ -421,7 +1199,7 @@ def run_v21_2_21_automated_engine(
         )
 
     developing_candidates = refresh_result.get(
-        "Developing Candidates",
+        "Candidates",
         [],
     )
 
@@ -439,14 +1217,73 @@ def run_v21_2_21_automated_engine(
         )
 
     # ---------------------------------------------------------
-    # 6. B.1 candidate selection
+    # 6. NIFTY-only entry candidate filter
     # ---------------------------------------------------------
 
     print()
-    print("STEP 6 — V21.2.22-B.1 candidate selection")
+    print("STEP 6 — NIFTY/NFO entry candidate filter")
+
+    nifty_entry_filter_result = filter_nifty_entry_candidates(
+        refresh_result,
+        qualification_result,
+    )
+
+    if nifty_entry_filter_result.get("Status") != (
+        "NIFTY_ENTRY_FILTER_COMPLETE"
+    ):
+        return _safety_result(
+            "NIFTY_ENTRY_FILTER_NOT_COMPLETE",
+            NIFTY_Entry_Filter_Result=nifty_entry_filter_result,
+            Execution_Performed=False,
+        )
+
+    filtered_refresh_result = nifty_entry_filter_result.get(
+        "Filtered Refresh Result"
+    )
+
+    if not isinstance(filtered_refresh_result, dict):
+        return _safety_result(
+            "NIFTY_FILTERED_REFRESH_INVALID",
+            NIFTY_Entry_Filter_Result=nifty_entry_filter_result,
+            Execution_Performed=False,
+        )
+
+    print(
+        "Original Developing Candidates:",
+        nifty_entry_filter_result.get("Original Candidate Count"),
+    )
+    print(
+        "NIFTY Entry Candidates:",
+        nifty_entry_filter_result.get("NIFTY Candidate Count"),
+    )
+    print(
+        "Other Index Candidates Excluded:",
+        nifty_entry_filter_result.get("Excluded Other-Index Count"),
+    )
+    print(
+        "Identity Rejections:",
+        nifty_entry_filter_result.get("Rejected Candidate Count"),
+    )
+
+    if not filtered_refresh_result.get("Candidates"):
+        return _safety_result(
+            "NO_NIFTY_ENTRY_CANDIDATES",
+            Observer_Result=observer_result,
+            Qualification_Result=qualification_result,
+            Refresh_Result=refresh_result,
+            NIFTY_Entry_Filter_Result=nifty_entry_filter_result,
+            Execution_Performed=False,
+        )
+
+    # ---------------------------------------------------------
+    # 7. B.1 candidate selection — NIFTY/NFO only
+    # ---------------------------------------------------------
+
+    print()
+    print("STEP 7 — V21.2.22-B.1 NIFTY candidate selection")
 
     selection_result = select_candidates(
-        refresh_result
+        filtered_refresh_result
     )
 
     if not isinstance(selection_result, dict):
@@ -572,8 +1409,30 @@ def run_v21_2_21_automated_engine(
     print()
     print("STEP 9 — V12.6 momentum bridge")
 
+    unified_observation = (
+        build_unified_observation_from_detailed_evidence(
+            detailed_evidence,
+            selection_result,
+            selected_qualification,
+        )
+    )
+
+    if not isinstance(unified_observation, dict):
+        return _safety_result(
+            "B2_MOMENTUM_ADAPTER_RESULT_INVALID",
+            Unified_Observation=unified_observation,
+        )
+
+    if unified_observation.get("Status") != (
+        "UNIFIED_OBSERVATION_COMPLETE"
+    ):
+        return _safety_result(
+            "B2_MOMENTUM_ADAPTER_REJECTED",
+            Unified_Observation=unified_observation,
+        )
+
     momentum_result = evaluate_unified_observation_momentum(
-        detailed_evidence
+        unified_observation
     )
 
     if not isinstance(momentum_result, dict):
@@ -581,6 +1440,7 @@ def run_v21_2_21_automated_engine(
             "MOMENTUM_RESULT_INVALID",
             Momentum_Result=momentum_result,
         )
+
 
     print(
         "Momentum Status:",
@@ -679,6 +1539,17 @@ def run_v21_2_21_automated_engine(
             "  D REJECTED:",
             candidate.get("Trading Symbol"),
         )
+
+        failed_checks = candidate.get("Failed Checks", [])
+        if isinstance(failed_checks, list) and failed_checks:
+            print(
+                "    Failed Checks:",
+                ", ".join(str(check) for check in failed_checks),
+            )
+
+        reason = candidate.get("Reason")
+        if isinstance(reason, str) and reason:
+            print("    Reason:", reason)
 
     # ---------------------------------------------------------
     # 12. D.1 evidence-gated entry bridge
@@ -820,7 +1691,12 @@ def run_v21_2_21_automated_engine(
 
     # HARD AUTHORIZATION STOP:
     # No D.1 authorization means no V21.2.16 handoff.
-    if authorized_count == 0:
+    authorization_count_status = _d1_authorization_count_status(
+        authorized_count,
+        d1_accepted_count,
+    )
+
+    if authorization_count_status == "NO_D1_AUTHORIZED_CANDIDATES":
         return _safety_result(
             "NO_D1_AUTHORIZED_CANDIDATES",
             Observer_Result=observer_result,
@@ -839,7 +1715,7 @@ def run_v21_2_21_automated_engine(
             Execution_Performed=False,
         )
 
-    if authorized_count != d1_accepted_count:
+    if authorization_count_status == "D1_AUTHORIZATION_COUNT_MISMATCH":
         return _safety_result(
             "D1_AUTHORIZATION_COUNT_MISMATCH",
             Reason=(
@@ -999,6 +1875,208 @@ def run_v21_2_21_automated_engine(
     )
 
     # ---------------------------------------------------------
+    # TEMPORARY BUYABILITY HANDOFF DIAGNOSTIC
+    # ---------------------------------------------------------
+    print()
+    print("=" * 75)
+    print("JKJ BUYABILITY HANDOFF — D1 vs RISK")
+    print("=" * 75)
+
+    _d1_candidates = (
+        d1_authorized_b1_result.get("Qualified Candidates", [])
+        if isinstance(d1_authorized_b1_result, dict)
+        else []
+    )
+
+    _risk_records = (
+        risk_result.get("Results", [])
+        if isinstance(risk_result, dict)
+        else []
+    )
+
+    print("D1 Status:", d1_authorized_b1_result.get("Status")
+          if isinstance(d1_authorized_b1_result, dict) else None)
+    print("D1 Authorized Candidate Count:", len(_d1_candidates))
+
+    print("Risk Status:", risk_result.get("Status")
+          if isinstance(risk_result, dict) else None)
+    print("Risk Result Count:", len(_risk_records))
+
+    print()
+    print("D1 AUTHORIZED CANDIDATES")
+    for i, c in enumerate(_d1_candidates, 1):
+        print(
+            i,
+            c.get("Selection Rank"),
+            c.get("Trading Symbol"),
+            "|",
+            c.get("Underlying"),
+            "|",
+            c.get("Expiry"),
+            "|",
+            c.get("Strike"),
+            "|",
+            c.get("Option Type"),
+            "| identity =",
+            _identity(c),
+        )
+
+    print()
+    print("RISK RESULTS")
+    for i, r in enumerate(_risk_records, 1):
+        print(
+            i,
+            r.get("Trading Symbol"),
+            "|",
+            r.get("Underlying"),
+            "|",
+            r.get("Expiry"),
+            "|",
+            r.get("Strike"),
+            "|",
+            r.get("Option Type"),
+            "| Entry =",
+            r.get("Entry Price"),
+            "| Stop =",
+            r.get("Stop Price"),
+            "| Target1 =",
+            r.get("Target 1"),
+            "| Status =",
+            r.get("Status"),
+            "| identity =",
+            _identity(r),
+            "| valid-risk =",
+            _valid_risk_contract(r),
+        )
+
+    print()
+    print("EXACT IDENTITY MATCH CHECK")
+
+    for c in _d1_candidates:
+        cid = _identity(c)
+        matches = [
+            r for r in _risk_records
+            if _identity(r) == cid
+        ]
+
+        print(
+            "Rank", c.get("Selection Rank"),
+            c.get("Trading Symbol"),
+            "=>",
+            len(matches),
+            "risk match(es)"
+        )
+
+        for r in matches:
+            print(
+                "   Entry:", r.get("Entry Price"),
+                "Stop:", r.get("Stop Price"),
+                "Target1:", r.get("Target 1"),
+                "Valid:", _valid_risk_contract(r),
+            )
+
+    print("=" * 75)
+
+    # ---------------------------------------------------------
+    # Optional read-only buyability diagnostic
+    # ---------------------------------------------------------
+
+    buyability_scan_result = None
+
+    if buyability_scan_enabled:
+        print()
+        print("STEP 18 — READ-ONLY BUYABILITY SCAN")
+
+        try:
+            buyability_scan_result = scan_buyability(
+                d1_authorized_b1_result=d1_authorized_b1_result,
+                risk_result=risk_result,
+                kite=kite,
+                capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+                max_age_seconds=15,
+            )
+        except Exception as exc:
+            buyability_scan_result = _safety_result(
+                "BUYABILITY_SCAN_ERROR",
+                Reason=f"{type(exc).__name__}: {exc}",
+                Execution_Performed=False,
+            )
+
+        if not isinstance(buyability_scan_result, dict):
+            buyability_scan_result = _safety_result(
+                "BUYABILITY_SCAN_RESULT_INVALID",
+                Execution_Performed=False,
+            )
+
+        print("Buyability Scan:", buyability_scan_result.get("Status"))
+        print(
+            "Candidates Considered:",
+            buyability_scan_result.get("Candidates Considered", 0),
+        )
+        print(
+            "Currently Buyable:",
+            buyability_scan_result.get("Buyable Candidate Count", 0),
+        )
+        print(
+            "Rejected At Buyability Stage:",
+            buyability_scan_result.get("Rejected Candidate Count", 0),
+        )
+
+    # ---------------------------------------------------------
+    # Optional paper-trade preparation / handoff
+    # ---------------------------------------------------------
+
+    automatic_preparation = None
+
+    # Automatic paper preparation is opt-in only. Explicitly supplied
+    # symbol/quantity/Trade ID continue to use the existing handoff path.
+    if (
+        paper_trade_enabled is True
+        and not paper_trade_symbol
+        and paper_trade_quantity is None
+        and not paper_trade_id
+    ):
+        automatic_preparation = _prepare_automatic_paper_trade(
+            d1_authorized_b1_result=d1_authorized_b1_result,
+            risk_result=risk_result,
+            kite=kite,
+        )
+
+        if automatic_preparation.get("Status") != (
+            "AUTOMATIC_PAPER_PREPARATION_COMPLETE"
+        ):
+            return automatic_preparation
+
+        paper_trade_symbol = automatic_preparation.get(
+            "Trading Symbol"
+        )
+        paper_trade_quantity = automatic_preparation.get(
+            "Quantity"
+        )
+        paper_trade_id = automatic_preparation.get(
+            "Trade ID"
+        )
+
+    handoff_attempt = _attempt_optional_paper_handoff(
+        risk_result=risk_result,
+        paper_trade_enabled=paper_trade_enabled,
+        paper_trade_symbol=paper_trade_symbol,
+        paper_trade_quantity=paper_trade_quantity,
+        paper_trade_id=paper_trade_id,
+        kite=kite,
+        detailed_evidence=detailed_evidence,
+    )
+
+    if handoff_attempt.get("Status") not in {
+        "PAPER_HANDOFF_NOT_REQUESTED",
+        "PAPER_HANDOFF_OPENED",
+    }:
+        return handoff_attempt
+
+    paper_handoff_result = handoff_attempt.get("Paper Handoff Result")
+    paper_trade_opened = handoff_attempt.get("Paper Trade Opened") is True
+
+    # ---------------------------------------------------------
     # Final result
     # ---------------------------------------------------------
 
@@ -1016,9 +2094,14 @@ def run_v21_2_21_automated_engine(
     print(
         "V21.2.17 Risk: COMPLETE"
     )
+    if buyability_scan_result is not None:
+        print(
+            "Buyable Candidates:",
+            buyability_scan_result.get("Buyable Candidate Count", 0),
+        )
     print("Live Order:", LIVE_ORDER)
-    print("Paper Trade:", PAPER_TRADE)
-    print("Execution: NOT PERFORMED")
+    print("Paper Trade Opened:", paper_trade_opened)
+    print("Live Order Execution: NOT PERFORMED")
     print("BUY/SELL: NOT EXECUTED")
     print("=" * 75)
 
@@ -1028,6 +2111,7 @@ def run_v21_2_21_automated_engine(
         "Observation Baseline Mode": baseline_mode,
         "Qualification Result": qualification_result,
         "Refresh Result": refresh_result,
+        "NIFTY Entry Filter Result": nifty_entry_filter_result,
         "Selection Result": selection_result,
         "Selected Qualification": selected_qualification,
         "Detailed Evidence": detailed_evidence,
@@ -1040,10 +2124,16 @@ def run_v21_2_21_automated_engine(
         "Unified Observation": unified_observation,
         "Decision Result": decision_result,
         "Risk Result": risk_result,
+        "Buyability Scan Enabled": buyability_scan_enabled,
+        "Buyability Scan Result": buyability_scan_result,
         "Authorized Candidate Count": authorized_count,
+        "Paper Trade Requested": paper_trade_enabled,
+        "Paper Handoff Result": paper_handoff_result,
         "Live Order": LIVE_ORDER,
-        "Paper Trade": PAPER_TRADE,
+        "Paper Trade": paper_trade_opened,
         "Execution Performed": False,
+        "Paper Execution Performed": paper_trade_opened,
+        "Live Order Execution Performed": False,
         "BUY/SELL Executed": False,
     }
 

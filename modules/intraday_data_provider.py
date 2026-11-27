@@ -14,8 +14,11 @@ def get_intraday_data(symbol, interval="5m"):
 
     symbol = symbol.strip().upper()
 
-    # Convert NSE symbol to Yahoo Finance format
-    if not symbol.endswith(".NS"):
+    # Convert symbol to Yahoo Finance format.
+    # NIFTY 50 is an index, not an NSE equity symbol.
+    if symbol in {"NIFTY 50", "NIFTY50"}:
+        ticker_symbol = "^NSEI"
+    elif not symbol.endswith(".NS"):
         ticker_symbol = f"{symbol}.NS"
     else:
         ticker_symbol = symbol
@@ -102,3 +105,64 @@ def get_intraday_data(symbol, interval="5m"):
             "Interval": interval,
             "Bars": 0
         }
+
+def get_intraday_history(symbol, interval="5m"):
+    """
+    Fetch validated recent intraday OHLCV history for an NSE stock.
+
+    This function provides raw historical intraday market evidence
+    for downstream indicator and momentum engines.
+    No scoring or trading decision is performed here.
+    """
+
+    symbol = symbol.strip().upper()
+
+    # Convert symbol to Yahoo Finance format.
+    # NIFTY 50 is an index, not an NSE equity symbol.
+    if symbol in {"NIFTY 50", "NIFTY50"}:
+        ticker_symbol = "^NSEI"
+    elif not symbol.endswith(".NS"):
+        ticker_symbol = f"{symbol}.NS"
+    else:
+        ticker_symbol = symbol
+
+    try:
+        ticker = yf.Ticker(ticker_symbol)
+
+        history = ticker.history(
+            period="5d",
+            interval=interval
+        )
+
+        if history.empty:
+            return None
+
+        required_columns = [
+            "Open",
+            "High",
+            "Low",
+            "Close",
+            "Volume"
+        ]
+
+        missing_columns = [
+            column
+            for column in required_columns
+            if column not in history.columns
+        ]
+
+        if missing_columns:
+            return None
+
+        history = history.dropna(
+            subset=required_columns
+        )
+
+        if history.empty:
+            return None
+
+        return history
+
+    except Exception:
+        return None
+

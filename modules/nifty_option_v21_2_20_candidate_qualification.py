@@ -28,6 +28,8 @@ observation or lifecycle logic.
 
 from __future__ import annotations
 
+import math
+from datetime import date
 from typing import Any, Dict
 
 
@@ -89,6 +91,11 @@ LIFECYCLE_QUALIFICATION = {
         "NOT_QUALIFIED",
         "Candidate has dropped from the active lifecycle.",
     ),
+
+    "IDENTITY_CONFLICT": (
+        "NOT_QUALIFIED",
+        "Candidate is quarantined due to conflicting contract identity.",
+    ),
 }
 
 
@@ -102,6 +109,65 @@ def _safe_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+IDENTITY_FIELDS = (
+    "Trading Symbol",
+    "Underlying",
+    "Exchange",
+    "Instrument Token",
+    "Expiry",
+    "Strike",
+    "Option Type",
+)
+
+
+def _identity_validation_reason(
+    lifecycle_record: Dict[str, Any],
+) -> str | None:
+    """Require complete, valid broker contract identity."""
+
+    for field in (
+        "Trading Symbol",
+        "Underlying",
+        "Exchange",
+    ):
+        value = lifecycle_record.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return f"Missing or invalid contract identity: {field}."
+
+    token = lifecycle_record.get("Instrument Token")
+    if (
+        isinstance(token, bool)
+        or not isinstance(token, int)
+        or token <= 0
+    ):
+        return "Instrument Token must be a positive integer."
+
+    expiry = lifecycle_record.get("Expiry")
+    if not (
+        isinstance(expiry, date)
+        or (isinstance(expiry, str) and expiry.strip())
+    ):
+        return "Missing or invalid contract identity: Expiry."
+
+    strike = lifecycle_record.get("Strike")
+    if isinstance(strike, bool):
+        return "Strike must be a positive finite number."
+
+    try:
+        strike_value = float(strike)
+    except (TypeError, ValueError, OverflowError):
+        return "Strike must be a positive finite number."
+
+    if not math.isfinite(strike_value) or strike_value <= 0:
+        return "Strike must be a positive finite number."
+
+    option_type = lifecycle_record.get("Option Type")
+    if option_type not in {"CE", "PE"}:
+        return "Option Type must be CE or PE."
+
+    return None
 
 
 def qualify_candidate(
@@ -137,9 +203,54 @@ def qualify_candidate(
         ),
     )
 
+    identity_error = _identity_validation_reason(
+        lifecycle_record
+    )
+
+    if identity_error is not None:
+        qualification = "NOT_QUALIFIED"
+        reason = identity_error
+
+    # Evidence gate for developing candidates.
+    # PERSISTING/STRENGTHENING must have positive latest
+    # movement, velocity, and acceleration evidence.
+    if identity_error is None and state in {
+        "PERSISTING",
+        "STRENGTHENING",
+    }:
+        recent_movement = _safe_float(
+            latest.get("Recent Movement %")
+        )
+        velocity = _safe_float(
+            latest.get("Latest Velocity %/sec")
+        )
+        acceleration = _safe_float(
+            latest.get("Latest Acceleration %/sec2")
+        )
+
+        if not (
+            recent_movement is not None
+            and recent_movement > 0
+            and velocity is not None
+            and velocity > 0
+            and acceleration is not None
+            and acceleration > 0
+        ):
+            qualification = "NOT_QUALIFIED"
+            reason = (
+                "Developing lifecycle state lacks positive "
+                "movement, velocity, and acceleration evidence."
+            )
+
     return {
         "Status": "CANDIDATE_QUALIFIED",
         "Trading Symbol": symbol,
+        "Underlying": lifecycle_record.get("Underlying"),
+        "Exchange": lifecycle_record.get("Exchange"),
+        "Instrument Token": lifecycle_record.get("Instrument Token"),
+        "Expiry": lifecycle_record.get("Expiry"),
+        "Strike": lifecycle_record.get("Strike"),
+        "Option Type": lifecycle_record.get("Option Type"),
         "Lifecycle State": state,
         "Qualification": qualification,
         "Reason": reason,

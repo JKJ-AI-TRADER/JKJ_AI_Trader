@@ -160,6 +160,9 @@ def evaluate_pre_market_controller(
         "NFO Instruments": candidate_result.get(
             "NFO Instruments"
         ),
+        "NFO Instrument Data": candidate_result.get(
+            "NFO Instrument Data"
+        ),
         "NIFTY Spot": candidate_result.get(
             "NIFTY Spot"
         ),

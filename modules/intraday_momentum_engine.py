@@ -74,6 +74,7 @@ def analyse_intraday_momentum(
             "Momentum Strength": "UNKNOWN",
             "Momentum Score": 0,
             "Trade Candidate": False,
+            "Exhaustion Penalty": 0,
             "Reasons": [
                 "No intraday price history was provided."
             ],
@@ -87,6 +88,7 @@ def analyse_intraday_momentum(
             "Momentum Strength": "UNKNOWN",
             "Momentum Score": 0,
             "Trade Candidate": False,
+            "Exhaustion Penalty": 0,
             "Reasons": [
                 "Insufficient intraday history for "
                 "momentum analysis."
@@ -110,6 +112,7 @@ def analyse_intraday_momentum(
                 "Momentum Strength": "UNKNOWN",
                 "Momentum Score": 0,
                 "Trade Candidate": False,
+                "Exhaustion Penalty": 0,
                 "Reasons": [
                     f"Required column missing: {column}."
                 ],
@@ -135,6 +138,7 @@ def analyse_intraday_momentum(
             "Momentum Strength": "UNKNOWN",
             "Momentum Score": 0,
             "Trade Candidate": False,
+            "Exhaustion Penalty": 0,
             "Reasons": [
                 "Insufficient valid intraday data."
             ],
@@ -156,6 +160,7 @@ def analyse_intraday_momentum(
             "Momentum Strength": "UNKNOWN",
             "Momentum Score": 0,
             "Trade Candidate": False,
+            "Exhaustion Penalty": 0,
             "Reasons": [
                 "Current price is invalid."
             ],

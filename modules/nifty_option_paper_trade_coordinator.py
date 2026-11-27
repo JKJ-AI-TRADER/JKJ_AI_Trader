@@ -131,6 +131,11 @@ def create_qualified_paper_trade(
         option_type=entry_request["Option Type"],
         underlying=entry_request["Underlying"],
         entry_time=entry_request["Entry Time"],
+        **(
+            {"instrument_token": entry_request["Instrument Token"]}
+            if "Instrument Token" in entry_request
+            else {}
+        ),
     )
 
     # -----------------------------------------------------
@@ -152,13 +157,56 @@ def create_qualified_paper_trade(
             "Trade": trade,
         }
 
+    # Verify instrument identity when the entry request supplies a token.
+    if "Instrument Token" in entry_request:
+        if trade.get("Instrument Token") != entry_request["Instrument Token"]:
+            return {
+                "Status": "ERROR",
+                "Stage": "V11",
+                "Reason": "V11 returned a mismatched Instrument Token",
+                "Trade": trade,
+            }
+
+    # Verify the returned record matches the requested trade.
+    expected_fields = {
+        "Trade ID": entry_request["Trade ID"],
+        "Symbol": entry_request["Symbol"],
+        "Original Quantity": entry_request["Quantity"],
+        "Current Quantity": entry_request["Quantity"],
+    }
+
+    for field, expected_value in expected_fields.items():
+        actual_value = trade.get(field)
+
+        # Reject booleans and non-integer quantities.
+        if field in ("Original Quantity", "Current Quantity"):
+            if (
+                isinstance(actual_value, bool)
+                or not isinstance(actual_value, int)
+            ):
+                return {
+                    "Status": "ERROR",
+                    "Stage": "V11",
+                    "Reason": (
+                        f"V11 returned an invalid {field}"
+                    ),
+                    "Trade": trade,
+                }
+
+        if actual_value != expected_value:
+            return {
+                "Status": "ERROR",
+                "Stage": "V11",
+                "Reason": (
+                    f"V11 returned a mismatched {field}"
+                ),
+                "Trade": trade,
+            }
+
     return {
         "Status": "PAPER_TRADE_OPENED",
         "Stage": "V11",
-
         "Trade": trade,
-
         "Paper Trade Qualification": qualification,
-
         "Entry Request": entry_request,
     }

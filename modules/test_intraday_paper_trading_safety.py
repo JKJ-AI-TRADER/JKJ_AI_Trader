@@ -1,7 +1,11 @@
 """Offline safety tests for paper-position price updates and exits."""
 
 import copy
+import os
+import tempfile
 import unittest
+import uuid
+from pathlib import Path
 
 from modules.intraday_paper_trading import (
     open_paper_trade,
@@ -12,7 +16,7 @@ from modules.intraday_paper_trading import (
 
 def make_open_trade():
     trade = open_paper_trade(
-        trade_id="OFFLINE-SAFETY-001",
+        trade_id=f"OFFLINE-SAFETY-{uuid.uuid4().hex}",
         symbol="NIFTY-TEST",
         instrument_type="options",
         entry_price=100.0,
@@ -26,6 +30,25 @@ def make_open_trade():
 
 
 class PaperTradingPriceSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+
+        self.previous_registry_path = os.environ.get(
+            "JKJ_TRADE_ID_REGISTRY_PATH"
+        )
+        os.environ["JKJ_TRADE_ID_REGISTRY_PATH"] = str(
+            Path(self.temp_dir.name) / "safety_test_trade_ids.sqlite3"
+        )
+
+    def tearDown(self):
+        if self.previous_registry_path is None:
+            os.environ.pop("JKJ_TRADE_ID_REGISTRY_PATH", None)
+        else:
+            os.environ["JKJ_TRADE_ID_REGISTRY_PATH"] = (
+                self.previous_registry_path
+            )
+
     def test_invalid_prices_do_not_mutate_update_paper_price(self):
         invalid_prices = (
             float("nan"),

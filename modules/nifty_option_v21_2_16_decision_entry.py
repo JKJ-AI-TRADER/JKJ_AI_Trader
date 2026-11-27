@@ -31,6 +31,11 @@ Safety:
 - No BUY/SELL/EXIT decision
 """
 
+from modules.nifty_option_contract_identity import (
+    normalise_contract_key,
+    validate_observation_history,
+)
+
 from modules.nifty_option_v21_2_15_momentum_bridge import (
     evaluate_unified_observation_momentum,
 )
@@ -145,6 +150,17 @@ def evaluate_unified_decision_entry(
             Momentum_Result=momentum_result,
         )
 
+    observations_by_contract = (
+        unified_observation_result.get("Observations By Contract")
+    )
+
+    if not isinstance(observations_by_contract, dict):
+        return _reject(
+            "V21.2.15_IDENTITY",
+            "Unified observation is missing Observations By Contract.",
+            Unified_Observation=unified_observation_result,
+        )
+
     results = []
 
     momentum_contract_results = momentum_result.get(
@@ -155,6 +171,48 @@ def evaluate_unified_decision_entry(
     # The V21.2.15 momentum bridge produces one result
     # for each observed contract.
     for momentum_item in momentum_contract_results:
+
+        if not isinstance(momentum_item, dict):
+            results.append(_reject(
+                "V21.2.15_IDENTITY",
+                "Momentum contract result must be a dictionary.",
+            ))
+            continue
+
+        observation_key = (
+            momentum_item.get("Trading Symbol"),
+            momentum_item.get("Underlying"),
+            momentum_item.get("Expiry"),
+            momentum_item.get("Strike"),
+            momentum_item.get("Option Type"),
+        )
+
+        contract_observations = observations_by_contract.get(
+            observation_key
+        )
+
+        if not isinstance(contract_observations, list):
+            results.append(_reject(
+                "V21.2.15_IDENTITY",
+                "No observation history found for momentum contract.",
+                Observation_Identity=observation_key,
+            ))
+            continue
+
+        contract_identity, identity_error = (
+            validate_observation_history(
+                momentum_item,
+                contract_observations,
+            )
+        )
+
+        if identity_error:
+            results.append(_reject(
+                "V21.2.15_IDENTITY",
+                "Contract identity validation failed: " + identity_error,
+                Observation_Identity=observation_key,
+            ))
+            continue
 
         # --------------------------------------------------
         # Step 2 — V12.7 Stage 1
@@ -377,6 +435,27 @@ def evaluate_unified_decision_entry(
             )
             continue
 
+        decision_key, decision_key_error = (
+            normalise_contract_key(decision_context)
+        )
+
+        expected_decision_key = (
+            contract_identity[0],
+            contract_identity[1],
+            contract_identity[4],
+            contract_identity[5],
+            contract_identity[6],
+        )
+
+        if decision_key_error or decision_key != expected_decision_key:
+            results.append(_reject(
+                "V13.1_IDENTITY",
+                "Decision context identity does not match "
+                "the original observation history.",
+                Decision_Context=decision_context,
+            ))
+            continue
+
         # --------------------------------------------------
         # Step 12 — V13.2 Entry Qualification
         # --------------------------------------------------
@@ -410,6 +489,8 @@ def evaluate_unified_decision_entry(
                 "Underlying": decision_context.get(
                     "Underlying"
                 ),
+                "Exchange": contract_identity[2],
+                "Instrument Token": contract_identity[3],
                 "Expiry": decision_context.get("Expiry"),
                 "Strike": decision_context.get("Strike"),
                 "Option Type": decision_context.get(

@@ -306,6 +306,83 @@ print("PASS")
 
 
 # ---------------------------------------------------------
+# NUMERIC EDGE-CASE VALIDATION TESTS
+# ---------------------------------------------------------
+
+import math
+from unittest.mock import patch
+import modules.intraday_option_paper_coordinator as coordinator_module
+
+
+def run_numeric_edge_case(**overrides):
+    arguments = {
+        "entry_result": strong_entry_result(),
+        "trading_symbol": "NIFTY15SEP2623300CE",
+        "underlying": "NIFTY",
+        "expiry": "2026-09-15",
+        "strike": 23300,
+        "option_type": "CE",
+        "entry_price": 100.0,
+        "quantity": 75,
+        "stop_loss_price": 95.0,
+        "target_price": 112.5,
+    }
+    arguments.update(overrides)
+
+    with patch.object(
+        coordinator_module,
+        "open_paper_trade",
+        return_value={"Status": "OPEN", "Trade ID": "TEST-EDGE"},
+    ) as mocked_open:
+        result = open_option_paper_position(**arguments)
+
+    return result, mocked_open
+
+
+print()
+print("NUMERIC EDGE-CASE VALIDATION TESTS")
+print("-" * 55)
+
+invalid_cases = [
+    ("NaN entry price", {"entry_price": float("nan")}),
+    ("Infinite entry price", {"entry_price": float("inf")}),
+    ("Infinite stop loss", {"stop_loss_price": float("inf")}),
+    ("NaN target price", {"target_price": float("nan")}),
+    ("Boolean entry price", {"entry_price": True}),
+    ("Boolean quantity", {"quantity": True}),
+    ("Boolean stop loss", {"stop_loss_price": False}),
+    ("Boolean target price", {"target_price": True}),
+    ("Fractional quantity", {"quantity": 65.5}),
+    ("Zero quantity", {"quantity": 0}),
+    ("Negative quantity", {"quantity": -5}),
+]
+
+for label, overrides in invalid_cases:
+    result, mocked_open = run_numeric_edge_case(**overrides)
+    assert result["Decision"] == "NO TRADE", (
+        f"{label}: expected NO TRADE, got {result!r}"
+    )
+    assert not mocked_open.called, (
+        f"{label}: trade engine was called for invalid input"
+    )
+    print(f"PASS — {label}")
+
+result, mocked_open = run_numeric_edge_case(quantity=65.0)
+assert result["Decision"] == "PAPER TRADE OPENED", (
+    f"Whole-number float quantity should be accepted: {result!r}"
+)
+assert result["Quantity"] == 65, (
+    f"Quantity was not normalized to integer 65: {result!r}"
+)
+assert isinstance(result["Quantity"], int), (
+    f"Expected integer quantity, got {type(result['Quantity']).__name__}"
+)
+assert mocked_open.called, "Expected valid input to reach the mocked engine"
+assert mocked_open.call_args.kwargs["quantity"] == 65
+print("PASS — whole-number float quantity normalized to integer")
+
+
+# ---------------------------------------------------------
 # COMPLETE
 # ---------------------------------------------------------
 
@@ -313,3 +390,43 @@ print()
 print("=" * 55)
 print("JKJ OPTION PAPER COORDINATOR V9 TEST COMPLETE")
 print("=" * 55)
+# ---------------------------------------------------------
+# TEST 9 — FAILED TRADE CREATION MUST NOT REPORT SUCCESS
+# ---------------------------------------------------------
+
+from unittest.mock import patch
+import modules.intraday_option_paper_coordinator as coordinator_module
+
+print()
+print("TEST 9 — FAILED TRADE CREATION MUST NOT REPORT SUCCESS")
+print("-" * 55)
+
+with patch.object(
+    coordinator_module,
+    "open_paper_trade",
+    return_value={
+        "Status": "ERROR",
+        "Reason": "Simulated trade-creation failure",
+    },
+):
+    result = open_option_paper_position(
+        entry_result=strong_entry_result(),
+        trading_symbol="NIFTY15SEP2623300CE",
+        underlying="NIFTY",
+        expiry="2026-09-15",
+        strike=23300,
+        option_type="CE",
+        entry_price=100.00,
+        quantity=75,
+        stop_loss_price=95.00,
+        target_price=112.50,
+    )
+
+print("Status:", result["Status"])
+print("Decision:", result["Decision"])
+
+assert result["Decision"] != "PAPER TRADE OPENED", (
+    "Coordinator incorrectly reported success after trade creation failed."
+)
+
+print("PASS")

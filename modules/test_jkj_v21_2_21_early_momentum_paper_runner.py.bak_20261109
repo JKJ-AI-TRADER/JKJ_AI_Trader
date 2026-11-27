@@ -1,0 +1,47 @@
+import unittest
+from unittest.mock import patch
+from modules.jkj_v21_2_21_early_momentum_paper_runner import run_early_momentum_paper_runner
+
+class TestEarlyMomentumPaperRunner(unittest.TestCase):
+    def test_requires_kite(self):
+        r = run_early_momentum_paper_runner(kite=None)
+        self.assertEqual(r["Status"], "EARLY_PAPER_RUNNER_BLOCKED")
+        self.assertFalse(r["Paper Trade"])
+        self.assertFalse(r["Live Order"])
+
+    @patch("modules.jkj_v21_2_21_early_momentum_paper_runner.get_market_session_state")
+    @patch("modules.jkj_v21_2_21_early_momentum_paper_runner.run_v21_2_21_automated_engine")
+    def test_successful_automatic_paper_handoff(self, mock_engine, mock_session):
+        mock_session.return_value = {"Status": "MARKET_SESSION"}
+        mock_engine.return_value = {
+            "Status": "PAPER_HANDOFF_COMPLETE",
+            "Paper Handoff Result": {
+                "Status": "PAPER_HANDOFF_OPENED"
+            },
+            "Paper Trade": True,
+            "Live Order": False,
+        }
+
+        r = run_early_momentum_paper_runner(
+            kite=object(),
+            max_cycles=1,
+        )
+
+        self.assertEqual(r["Status"], "EARLY_PAPER_TRADE_OPENED")
+        self.assertTrue(r["Paper Trade"])
+        self.assertFalse(r["Live Order"])
+        mock_engine.assert_called_once()
+
+
+    @patch("modules.jkj_v21_2_21_early_momentum_paper_runner.get_market_session_state")
+    @patch("modules.jkj_v21_2_21_early_momentum_paper_runner.run_v21_2_21_automated_engine")
+    def test_engine_error_fails_closed(self, mock_engine, mock_session):
+        mock_session.return_value = {"Status": "MARKET_SESSION"}
+        mock_engine.side_effect = RuntimeError("synthetic engine failure")
+        r = run_early_momentum_paper_runner(kite=object(), max_cycles=1)
+        self.assertEqual(r["Status"], "EARLY_PAPER_RUNNER_ENGINE_ERROR")
+        self.assertFalse(r["Paper Trade"])
+        self.assertFalse(r["Live Order"])
+
+if __name__ == "__main__":
+    unittest.main()

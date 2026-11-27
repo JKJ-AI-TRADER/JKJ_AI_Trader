@@ -111,6 +111,37 @@ def test_wrong_status():
     print("Wrong Status: PASS")
 
 
+def test_instrument_token_preserved():
+    data = make_exit_qualification()
+    data["Instrument Token"] = 123456
+
+    result = evaluate_paper_trade_qualification(data)
+
+    assert result["Status"] == "QUALIFIED"
+    assert result["Instrument Token"] == 123456
+
+
+def test_invalid_instrument_tokens_rejected():
+    for token in (0, -1, True, False, "123456", 123.0):
+        data = make_exit_qualification()
+        data["Instrument Token"] = token
+
+        result = evaluate_paper_trade_qualification(data)
+
+        assert result["Status"] == "REJECTED", (
+            repr(token), result
+        )
+
+
+def test_legacy_input_without_instrument_token():
+    result = evaluate_paper_trade_qualification(
+        make_exit_qualification()
+    )
+
+    assert result["Status"] == "QUALIFIED"
+    assert "Instrument Token" not in result
+
+
 if __name__ == "__main__":
 
     test_controlled_setup()
@@ -118,6 +149,9 @@ if __name__ == "__main__":
     test_conflicting_setup()
     test_invalid_input()
     test_wrong_status()
+    test_instrument_token_preserved()
+    test_invalid_instrument_tokens_rejected()
+    test_legacy_input_without_instrument_token()
 
     print()
     print(

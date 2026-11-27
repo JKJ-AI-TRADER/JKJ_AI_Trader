@@ -140,6 +140,8 @@ def evaluate_momentum_context(
 
     momentum_state = momentum_confirmation[
         "Momentum Confirmation"
+
+
     ]
 
     market_state = market_context[
@@ -178,6 +180,18 @@ def evaluate_momentum_context(
             "Option Direction"
         ],
         "Momentum Confirmation": momentum_state,
+            "Price Movement Evidence": momentum_confirmation.get(
+            "Price Movement Evidence"
+        ),
+        "NIFTY Movement Evidence": momentum_confirmation.get(
+            "NIFTY Movement Evidence"
+        ),
+        "Volume Evidence": momentum_confirmation.get(
+            "Volume Evidence"
+        ),
+        "Open Interest Evidence": momentum_confirmation.get(
+            "Open Interest Evidence"
+        ),
         "Market Context": market_state,
         "Movement Relationship": market_context[
             "Movement Relationship"

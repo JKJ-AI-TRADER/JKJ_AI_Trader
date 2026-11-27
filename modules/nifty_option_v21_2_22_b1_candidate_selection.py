@@ -141,6 +141,7 @@ def select_candidates(
     return {
         "Status": "CANDIDATE_SELECTION_COMPLETE",
         "Selected Candidates": selected,
+        "Selection Applied": True,
         "Selected Count": len(selected),
         "Eligible Candidate Count": len(eligible),
         "Maximum Selected Candidates": limit,

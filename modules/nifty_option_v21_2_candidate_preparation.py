@@ -326,6 +326,7 @@ def prepare_nifty_candidates(
         "Status": "CANDIDATES_READY",
         "Session Status": session_status,
         "NFO Instruments": len(instruments),
+        "NFO Instrument Data": instruments,
         "NIFTY Spot": nifty_spot,
         "Expiry": selected_expiry,
         "Contracts Per Side": contracts_per_side,

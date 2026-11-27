@@ -20,6 +20,10 @@ def build_momentum(state):
         "Option Type": "CE",
         "Option Direction": "UP",
         "Momentum Confirmation": state,
+        "Price Movement Evidence": True,
+        "NIFTY Movement Evidence": True,
+        "Volume Evidence": True,
+        "Open Interest Evidence": True,
     }
 
 
@@ -129,6 +133,8 @@ def test_invalid_state():
 
 def test_valid_combination():
 
+    test_preserves_momentum_evidence()
+
     result = evaluate_momentum_context(
         build_momentum("CONFIRMED"),
         build_context("MOVING_TOGETHER"),
@@ -137,6 +143,18 @@ def test_valid_combination():
     assert result["Status"] == "EVALUATED"
     assert result["Momentum Context"] == "SUPPORTED"
 
+def test_preserves_momentum_evidence():
+
+    momentum = build_momentum("CONFIRMED")
+    context = build_context("MOVING_TOGETHER")
+
+    result = evaluate_momentum_context(momentum, context)
+
+    assert result["Status"] == "EVALUATED"
+    assert result["Price Movement Evidence"] is True
+    assert result["NIFTY Movement Evidence"] is True
+    assert result["Volume Evidence"] is True
+    assert result["Open Interest Evidence"] is True
 
 def test_conflicting_combination():
 
@@ -232,6 +250,7 @@ if __name__ == "__main__":
     test_not_confirmed()
     test_invalid_state()
     test_valid_combination()
+    test_preserves_momentum_evidence()
     test_conflicting_combination()
     test_partial_combination()
     test_invalid_momentum_status()

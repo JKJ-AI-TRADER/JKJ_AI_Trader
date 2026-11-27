@@ -39,6 +39,8 @@ def main():
                 "Status": "DECISION_ENTRY_EVALUATED",
                 "Trading Symbol": trading_symbol,
                 "Underlying": underlying,
+                "Exchange": "NFO",
+                "Instrument Token": 456789,
                 "Expiry": expiry,
                 "Strike": strike,
                 "Option Type": option_type,
@@ -95,6 +97,8 @@ def main():
                     "Status": "RECORDED",
                     "Trading Symbol": trading_symbol,
                     "Underlying": underlying,
+                    "Exchange": "NFO",
+                    "Instrument Token": 456789,
                     "Expiry": expiry,
                     "Strike": strike,
                     "Option Type": option_type,
@@ -104,6 +108,8 @@ def main():
                     "Status": "RECORDED",
                     "Trading Symbol": trading_symbol,
                     "Underlying": underlying,
+                    "Exchange": "NFO",
+                    "Instrument Token": 456789,
                     "Expiry": expiry,
                     "Strike": strike,
                     "Option Type": option_type,
@@ -113,6 +119,8 @@ def main():
                     "Status": "RECORDED",
                     "Trading Symbol": trading_symbol,
                     "Underlying": underlying,
+                    "Exchange": "NFO",
+                    "Instrument Token": 456789,
                     "Expiry": expiry,
                     "Strike": strike,
                     "Option Type": option_type,
@@ -122,6 +130,8 @@ def main():
                     "Status": "RECORDED",
                     "Trading Symbol": trading_symbol,
                     "Underlying": underlying,
+                    "Exchange": "NFO",
+                    "Instrument Token": 456789,
                     "Expiry": expiry,
                     "Strike": strike,
                     "Option Type": option_type,
@@ -139,8 +149,56 @@ def main():
         unified_observation_result,
     )
 
+    assert result["Results"][0]["Status"] == (
+        "RISK_STOP_TARGETS_COMPLETE"
+    )
+    assert result["Results"][0]["Exchange"] == "NFO"
+    assert result["Results"][0]["Instrument Token"] == 456789
+
     # Offline regression: invalid observations must be rejected safely.
     import copy
+
+    # Full contract identity mismatch must reject BEFORE stop/target output.
+    for field, wrong_value in (
+        ("Exchange", "BFO"),
+        ("Instrument Token", 987654),
+    ):
+        invalid_identity = copy.deepcopy(unified_observation_result)
+        invalid_identity["Observations By Contract"][
+            observation_identity
+        ][0][field] = wrong_value
+
+        rejected_identity = evaluate_real_market_risk_stop_targets(
+            decision_entry_result,
+            invalid_identity,
+        )
+
+        rejected_item = rejected_identity["Results"][0]
+        assert rejected_item["Status"] == (
+            "RISK_STOP_TARGETS_REJECTED"
+        ), (field, rejected_identity)
+        assert "Stop Price" not in rejected_item
+        assert "Target 1" not in rejected_item
+
+    for field in ("Exchange", "Instrument Token"):
+        invalid_identity = copy.deepcopy(unified_observation_result)
+        invalid_identity["Observations By Contract"][
+            observation_identity
+        ][0].pop(field)
+
+        rejected_identity = evaluate_real_market_risk_stop_targets(
+            decision_entry_result,
+            invalid_identity,
+        )
+
+        rejected_item = rejected_identity["Results"][0]
+        assert rejected_item["Status"] == (
+            "RISK_STOP_TARGETS_REJECTED"
+        ), (field, rejected_identity)
+        assert "Stop Price" not in rejected_item
+        assert "Target 1" not in rejected_item
+
+    print("Seven-field identity mismatch regressions: PASS")
 
     for invalid_price in (
         float("nan"),

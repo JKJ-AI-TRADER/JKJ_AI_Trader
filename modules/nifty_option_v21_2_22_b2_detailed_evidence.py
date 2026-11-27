@@ -18,12 +18,16 @@ Candidate != Trade.
 
 from __future__ import annotations
 
+import math
 import time
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List
 
 from modules.intraday_zerodha_option_adapter import (
     adapt_zerodha_option_quote,
+)
+from modules.intraday_option_real_market_observer import (
+    observe_option_market,
 )
 
 
@@ -34,44 +38,110 @@ REQUIRED_OBSERVATIONS = 4
 DEFAULT_INTERVAL_SECONDS = 15
 
 
+def _is_finite_number(value) -> bool:
+    """Accept finite numeric values but reject Booleans and non-numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 def _timestamp() -> str:
-    return datetime.now().isoformat()
+    """Return an explicitly timezone-aware UTC timestamp."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalise_expiry(value):
+    """Return a strict YYYY-MM-DD expiry, or None when invalid."""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            parsed = date.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed.isoformat() if parsed.isoformat() == text else None
+    return None
 
 
 def _get_nifty_spot(kite):
     try:
         data = kite.ltp("NSE:NIFTY 50")
-        item = data.get("NSE:NIFTY 50", {})
+        if not isinstance(data, dict):
+            return None
 
-        if item.get("last_price") is not None:
-            return float(item["last_price"])
+        item = data.get("NSE:NIFTY 50")
+        if not isinstance(item, dict):
+            return None
+
+        value = item.get("last_price")
+        if not _is_finite_number(value) or value <= 0:
+            return None
+
+        return float(value)
 
     except Exception:
-        pass
-
-    return None
+        return None
 
 
 def _build_instrument_map(kite):
     instruments = kite.instruments("NFO")
 
+    if not isinstance(instruments, list):
+        raise ValueError("NFO instruments response must be a list.")
+
     result = {}
 
     for instrument in instruments:
-
-        symbol = instrument.get("tradingsymbol")
-
-        if not symbol:
-            continue
+        if not isinstance(instrument, dict):
+            raise ValueError("NFO instrument entry must be a dictionary.")
 
         if instrument.get("name") != "NIFTY":
             continue
 
-        if instrument.get("instrument_type") not in (
-            "CE",
-            "PE",
-        ):
+        exchange = instrument.get("exchange")
+        if not isinstance(exchange, str) or exchange.strip().upper() != "NFO":
+            raise ValueError(
+                "NIFTY option instrument must belong to the NFO exchange."
+            )
+
+        if instrument.get("instrument_type") not in ("CE", "PE"):
             continue
+
+        symbol = instrument.get("tradingsymbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("NIFTY option instrument has an invalid trading symbol.")
+
+        token = instrument.get("instrument_token")
+        if isinstance(token, bool) or not isinstance(token, int) or token <= 0:
+            raise ValueError(
+                f"NIFTY option instrument {symbol} has an invalid instrument token."
+            )
+
+        strike = instrument.get("strike")
+        if not _is_finite_number(strike) or strike <= 0:
+            raise ValueError(
+                f"NIFTY option instrument {symbol} has an invalid strike."
+            )
+
+        expiry = instrument.get("expiry")
+        if isinstance(expiry, datetime):
+            expiry = expiry.date()
+        if not isinstance(expiry, date):
+            raise ValueError(
+                f"NIFTY option instrument {symbol} has an invalid expiry."
+            )
+
+        if symbol in result:
+            raise ValueError(
+                f"Duplicate NIFTY option instrument symbol: {symbol}"
+            )
 
         result[symbol] = instrument
 
@@ -101,6 +171,28 @@ def _validate_selected_candidates(
     if not isinstance(candidates, list):
         return None, "Selected Candidates must be a list."
 
+    if len(candidates) > 3:
+        return None, "B.2 accepts a maximum of three selected candidates."
+
+    seen_symbols = set()
+
+    for index, candidate in enumerate(candidates):
+        if not isinstance(candidate, dict):
+            return None, (
+                f"Selected candidate at index {index} must be a dictionary."
+            )
+
+        symbol = candidate.get("Trading Symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            return None, (
+                f"Selected candidate at index {index} has an invalid Trading Symbol."
+            )
+
+        if symbol in seen_symbols:
+            return None, f"Duplicate selected candidate symbol: {symbol}"
+
+        seen_symbols.add(symbol)
+
     return candidates, None
 
 
@@ -110,93 +202,146 @@ def _build_record(
     normalized_quote: Dict[str, Any],
     nifty_spot: float,
 ):
-    current_price = normalized_quote.get(
-        "Current Price"
+    if not isinstance(candidate, dict):
+        return None, "Candidate must be a dictionary."
+
+    if not isinstance(instrument, dict):
+        return None, "Instrument must be a dictionary."
+
+    if not isinstance(normalized_quote, dict):
+        return None, "Normalized quote must be a dictionary."
+
+    current_price = normalized_quote.get("Current Price")
+    volume = normalized_quote.get("Volume")
+    open_interest = normalized_quote.get("Open Interest")
+    token = instrument.get("instrument_token")
+    strike = instrument.get("strike")
+    symbol = candidate.get("Trading Symbol")
+
+    if not isinstance(symbol, str) or not symbol.strip():
+        return None, "Trading Symbol is invalid."
+
+    if isinstance(token, bool) or not isinstance(token, int) or token <= 0:
+        return None, "Instrument Token must be a positive integer."
+
+    if not _is_finite_number(strike) or strike <= 0:
+        return None, "Strike must be finite and greater than zero."
+
+    if not _is_finite_number(current_price) or current_price <= 0:
+        return None, "Current Price must be finite and greater than zero."
+
+    if not _is_finite_number(nifty_spot) or nifty_spot <= 0:
+        return None, "NIFTY Spot Price must be finite and greater than zero."
+
+    if not _is_finite_number(volume) or volume <= 0:
+        return None, "Volume must be finite and greater than zero."
+
+    if not _is_finite_number(open_interest) or open_interest < 0:
+        return None, "Open Interest must be finite and non-negative."
+
+    previous_close = normalized_quote.get("Previous Close")
+    if previous_close is not None:
+        if not _is_finite_number(previous_close) or previous_close <= 0:
+            return None, "Previous Close must be finite and greater than zero."
+
+    if instrument.get("name") != "NIFTY":
+        return None, "Instrument underlying must be NIFTY."
+
+    exchange = instrument.get("exchange")
+    if not isinstance(exchange, str) or exchange.strip().upper() != "NFO":
+        return None, "Instrument exchange must be NFO."
+
+    instrument_symbol = instrument.get("tradingsymbol")
+    if instrument_symbol != symbol:
+        return None, "Candidate Trading Symbol does not match broker instrument."
+
+    option_type = instrument.get("instrument_type")
+    if option_type not in ("CE", "PE"):
+        return None, "Instrument type must be CE or PE."
+
+    expiry = _normalise_expiry(instrument.get("expiry"))
+    if expiry is None:
+        return None, "Instrument expiry is missing or invalid."
+
+    # Independently validate the selected B.1 identity against
+    # the exact broker instrument before recording market evidence.
+    candidate_underlying = candidate.get("Underlying")
+    candidate_exchange = candidate.get("Exchange")
+    candidate_token = candidate.get("Instrument Token")
+    candidate_expiry = _normalise_expiry(candidate.get("Expiry"))
+    candidate_strike = candidate.get("Strike")
+    candidate_option_type = candidate.get("Option Type")
+
+    if not isinstance(candidate_underlying, str) or not candidate_underlying.strip():
+        return None, "Candidate Underlying is missing or invalid."
+
+    if not isinstance(candidate_exchange, str) or not candidate_exchange.strip():
+        return None, "Candidate Exchange is missing or invalid."
+
+    if (
+        isinstance(candidate_token, bool)
+        or not isinstance(candidate_token, int)
+        or candidate_token <= 0
+    ):
+        return None, "Candidate Instrument Token must be a positive integer."
+
+    if candidate_expiry is None:
+        return None, "Candidate Expiry is missing or invalid."
+
+    if not _is_finite_number(candidate_strike) or candidate_strike <= 0:
+        return None, "Candidate Strike must be finite and greater than zero."
+
+    if not isinstance(candidate_option_type, str):
+        return None, "Candidate Option Type must be CE or PE."
+
+    candidate_identity = (
+        symbol.strip(),
+        candidate_underlying.strip().upper(),
+        candidate_exchange.strip().upper(),
+        candidate_token,
+        candidate_expiry,
+        float(candidate_strike),
+        candidate_option_type.strip().upper(),
+    )
+    broker_identity = (
+        instrument_symbol.strip(),
+        "NIFTY",
+        "NFO",
+        token,
+        expiry,
+        float(strike),
+        option_type,
     )
 
-    volume = normalized_quote.get(
-        "Volume"
-    )
-
-    open_interest = normalized_quote.get(
-        "Open Interest"
-    )
-
-    if current_price is None:
-        return None, "Current Price unavailable."
-
-    if volume is None:
-        return None, "Volume unavailable."
-
-    if open_interest is None:
-        return None, "Open Interest unavailable."
+    if candidate_identity != broker_identity:
+        return None, (
+            "B.1 candidate contract identity does not match "
+            "the Zerodha NFO instrument."
+        )
 
     record = {
         "Status": "RECORDED",
-
-        "Trading Symbol": candidate.get(
-            "Trading Symbol"
-        ),
-
-        "Instrument Token": instrument.get(
-            "instrument_token"
-        ),
-
+        "Trading Symbol": symbol,
+        "Instrument Token": token,
         "Underlying": "NIFTY",
-
-        "Expiry": instrument.get(
-            "expiry"
+        "Exchange": "NFO",
+        "Expiry": expiry,
+        "Strike": float(strike),
+        "Option Type": instrument.get("instrument_type"),
+        "Current Price": float(current_price),
+        "NIFTY Spot Price": float(nifty_spot),
+        "Volume": float(volume),
+        "Open Interest": float(open_interest),
+        "Previous Close": (
+            float(previous_close)
+            if previous_close is not None
+            else None
         ),
-
-        "Strike": float(
-            instrument.get(
-                "strike",
-                0,
-            )
-        ),
-
-        "Option Type": instrument.get(
-            "instrument_type"
-        ),
-
-        "Current Price": float(
-            current_price
-        ),
-
-        "NIFTY Spot Price": float(
-            nifty_spot
-        ),
-
-        "Volume": float(
-            volume
-        ),
-
-        "Open Interest": float(
-            open_interest
-        ),
-
-        "Previous Close": normalized_quote.get(
-            "Previous Close"
-        ),
-
         "Timestamp": _timestamp(),
-
-        "Last Trade Time": normalized_quote.get(
-            "Last Trade Time"
-        ),
-
-        "Selection Rank": candidate.get(
-            "Selection Rank"
-        ),
-
-        "Candidate Category": candidate.get(
-            "Category"
-        ),
-
-        "Lifecycle State": candidate.get(
-            "Lifecycle State"
-        ),
-
+        "Last Trade Time": normalized_quote.get("Last Trade Time"),
+        "Selection Rank": candidate.get("Selection Rank"),
+        "Candidate Category": candidate.get("Category"),
+        "Lifecycle State": candidate.get("Lifecycle State"),
         "Live Order": False,
         "Paper Trade": False,
     }
@@ -238,43 +383,78 @@ def collect_detailed_evidence(
             "Paper Trade": PAPER_TRADE,
         }
 
+    if (
+        isinstance(observation_count, bool)
+        or not isinstance(observation_count, int)
+        or observation_count < REQUIRED_OBSERVATIONS
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": (
+                "observation_count must be an integer greater than "
+                "or equal to REQUIRED_OBSERVATIONS."
+            ),
+            "Observation Count": observation_count,
+            "Observations": {},
+            "Rejected Candidates": [],
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": PAPER_TRADE,
+        }
+
+    if (
+        isinstance(interval_seconds, bool)
+        or not isinstance(interval_seconds, int)
+        or interval_seconds < 1
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": (
+                "interval_seconds must be a positive integer."
+            ),
+            "Observation Count": observation_count,
+            "Observations": {},
+            "Rejected Candidates": [],
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": PAPER_TRADE,
+        }
+
+    required_count = observation_count
+    interval = interval_seconds
+
     try:
-        required_count = int(observation_count)
-    except (TypeError, ValueError):
-        required_count = REQUIRED_OBSERVATIONS
-
-    if required_count < REQUIRED_OBSERVATIONS:
-        required_count = REQUIRED_OBSERVATIONS
-
-    try:
-        interval = int(interval_seconds)
-    except (TypeError, ValueError):
-        interval = DEFAULT_INTERVAL_SECONDS
-
-    if interval < 1:
-        interval = DEFAULT_INTERVAL_SECONDS
-
-    instrument_map = _build_instrument_map(kite)
+        instrument_map = _build_instrument_map(kite)
+    except Exception as exc:
+        return {
+            "Status": "REJECTED",
+            "Reason": (
+                "NFO instrument validation failed: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+            "Observations": {},
+            "Rejected Candidates": [],
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": PAPER_TRADE,
+        }
 
     observations = {
-        candidate.get("Trading Symbol"): []
+        candidate["Trading Symbol"]: []
         for candidate in candidates
-        if candidate.get("Trading Symbol")
     }
 
     rejected = []
+    rejected_observations = []
+    valid_candidates = []
+
+    def reject_observation(number, timestamp, symbol, reason):
+        rejected_observations.append({
+            "Observation Number": number,
+            "Timestamp": timestamp,
+            "Trading Symbol": symbol,
+            "Reason": str(reason),
+        })
 
     for candidate in candidates:
-
-        symbol = candidate.get("Trading Symbol")
-
-        if not symbol:
-            rejected.append({
-                "Trading Symbol": symbol,
-                "Reason": "Selected candidate has no Trading Symbol.",
-            })
-            continue
-
+        symbol = candidate["Trading Symbol"]
         instrument = instrument_map.get(symbol)
 
         if instrument is None:
@@ -282,123 +462,152 @@ def collect_detailed_evidence(
                 "Trading Symbol": symbol,
                 "Reason": "NFO instrument not found.",
             })
+            continue
 
-    valid_candidates = [
-        candidate
-        for candidate in candidates
-        if candidate.get("Trading Symbol") in observations
-        and candidate.get("Trading Symbol")
-        not in {
-            item.get("Trading Symbol")
-            for item in rejected
-        }
-    ]
+        valid_candidates.append(candidate)
 
-    if not valid_candidates:
+    if rejected or len(valid_candidates) != len(candidates):
         return {
             "Status": "REJECTED",
-            "Reason": "No selected candidates could be resolved.",
+            "Reason": (
+                "One or more selected candidates could not be "
+                "resolved to valid NFO instruments."
+            ),
             "Observations": observations,
             "Rejected Candidates": rejected,
             "Live Order": LIVE_ORDER,
             "Paper Trade": PAPER_TRADE,
         }
 
-    for observation_number in range(
-        1,
-        required_count + 1,
-    ):
-
+    for observation_number in range(1, required_count + 1):
         print()
         print("=" * 100)
         print(
             "V21.2.22-B.2 DETAILED EVIDENCE "
             f"{observation_number}/{required_count}"
         )
-        print(
-            f"Timestamp: {_timestamp()}"
-        )
+        observation_timestamp = _timestamp()
+        print(f"Timestamp: {observation_timestamp}")
         print("=" * 100)
 
         nifty_spot = _get_nifty_spot(kite)
 
         if nifty_spot is None:
-            print(
-                "NIFTY spot unavailable. "
-                "Observation rejected."
-            )
+            print("NIFTY spot invalid or unavailable. Observation rejected.")
+            for candidate in valid_candidates:
+                reject_observation(
+                    observation_number,
+                    observation_timestamp,
+                    candidate["Trading Symbol"],
+                    "NIFTY spot invalid or unavailable.",
+                )
         else:
-
             symbols = [
                 f"NFO:{candidate['Trading Symbol']}"
                 for candidate in valid_candidates
             ]
 
+            quote_error = None
             try:
-                quote_response = kite.quote(
-                    symbols
-                )
+                quote_response = kite.quote(symbols)
+                if not isinstance(quote_response, dict):
+                    raise ValueError("Quote response must be a dictionary.")
             except Exception as exc:
-                print(
-                    "Quote error:",
-                    type(exc).__name__,
-                    str(exc),
+                quote_error = (
+                    f"Quote request failed: {type(exc).__name__}: {exc}"
                 )
+                print("Quote error:", type(exc).__name__, str(exc))
                 quote_response = {}
 
             for candidate in valid_candidates:
+                symbol = candidate["Trading Symbol"]
+                instrument = instrument_map[symbol]
+                token = instrument["instrument_token"]
+                raw_key = f"NFO:{symbol}"
+                raw_quote = quote_response.get(raw_key)
 
-                symbol = candidate[
-                    "Trading Symbol"
-                ]
-
-                instrument = instrument_map.get(
-                    symbol
-                )
-
-                if instrument is None:
+                if not isinstance(raw_quote, dict):
+                    reason = quote_error or "Raw quote unavailable."
+                    print(symbol, "quote rejected:", reason)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
+                    )
                     continue
 
-                normalized = (
-                    adapt_zerodha_option_quote(
+                raw_token = raw_quote.get("instrument_token")
+                if (
+                    isinstance(raw_token, bool)
+                    or not isinstance(raw_token, int)
+                    or raw_token != token
+                ):
+                    reason = "Raw instrument token mismatch."
+                    print(symbol, "quote rejected:", reason)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
+                    )
+                    continue
+
+                try:
+                    normalized = adapt_zerodha_option_quote(
                         quote_response,
                         symbol,
-                        instrument.get(
-                            "instrument_token"
-                        ),
+                        token,
                         underlying="NIFTY",
                     )
-                )
+                except Exception as exc:
+                    reason = f"Adapter error: {type(exc).__name__}: {exc}"
+                    print(symbol, "quote rejected:", reason)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
+                    )
+                    continue
 
-                if normalized.get("Status") in (
-                    "INVALID",
-                    "INCOMPLETE",
-                ):
-                    print(
-                        symbol,
-                        "quote rejected:",
-                        normalized.get("Reasons"),
+                if not isinstance(normalized, dict):
+                    reason = "Adapter returned invalid data."
+                    print(symbol, "quote rejected:", reason)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
+                    )
+                    continue
+
+                try:
+                    observed = observe_option_market(normalized)
+                except Exception as exc:
+                    reason = f"V12.1 observer error: {type(exc).__name__}: {exc}"
+                    print(symbol, "quote rejected:", reason)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
+                    )
+                    continue
+
+                if not isinstance(observed, dict) or observed.get("Status") != "READY":
+                    reasons = (
+                        observed.get("Reasons")
+                        if isinstance(observed, dict)
+                        else ["Observer returned an invalid result."]
+                    )
+                    reason = f"V12.1 observer rejected quote: {reasons}"
+                    print(symbol, "quote rejected by V12.1:", reasons)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
                     )
                     continue
 
                 record, reason = _build_record(
                     candidate,
                     instrument,
-                    normalized,
+                    observed,
                     nifty_spot,
                 )
 
                 if record is None:
-                    print(
-                        symbol,
-                        "observation rejected:",
-                        reason,
+                    print(symbol, "observation rejected:", reason)
+                    reject_observation(
+                        observation_number, observation_timestamp, symbol, reason
                     )
                     continue
 
-                observations[symbol].append(
-                    record
-                )
+                observations[symbol].append(record)
 
                 print(
                     f"{symbol}: "
@@ -442,6 +651,7 @@ def collect_detailed_evidence(
             ),
             "Observation Count": required_count,
             "Observations": observations,
+            "Rejected Observations": rejected_observations,
             "Incomplete Candidates": incomplete,
             "Rejected Candidates": rejected,
             "Live Order": LIVE_ORDER,
@@ -453,6 +663,7 @@ def collect_detailed_evidence(
         "Observation Count": required_count,
         "Candidate Count": len(valid_candidates),
         "Observations": observations,
+        "Rejected Observations": rejected_observations,
         "Rejected Candidates": rejected,
         "Live Order": LIVE_ORDER,
         "Paper Trade": PAPER_TRADE,

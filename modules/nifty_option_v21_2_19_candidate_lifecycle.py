@@ -28,6 +28,7 @@ Safety:
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List
 
 
@@ -41,6 +42,51 @@ MIN_GIVEBACK_FROM_PEAK = 1.00
 
 def _latest(history: List[Dict[str, Any]]) -> Dict[str, Any]:
     return history[-1] if history else {}
+
+
+
+def _valid_numeric_evidence(movement: Dict[str, Any]) -> bool:
+    """Require complete, finite movement evidence and a positive price."""
+
+    if not isinstance(movement, dict):
+        return False
+
+    required_fields = (
+        "Recent Movement %",
+        "Latest Velocity %/sec",
+        "Latest Acceleration %/sec2",
+        "Latest Price",
+        "Observation Count",
+    )
+
+    for field in required_fields:
+        value = movement.get(field)
+
+        if isinstance(value, bool) or value is None:
+            return False
+
+        try:
+            numeric_value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+        if not math.isfinite(numeric_value):
+            return False
+
+        if field == "Latest Price" and numeric_value <= 0:
+            return False
+
+    count = movement.get("Observation Count")
+    if isinstance(count, bool):
+        return False
+
+    try:
+        if int(count) != float(count) or int(count) < 1:
+            return False
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+    return True
 
 
 def _get_recent_movement(item: Dict[str, Any]) -> float:
@@ -213,6 +259,67 @@ def update_candidate_lifecycle(
 
         record = lifecycle_store[symbol]
 
+        # Identity quarantine is permanent for this lifecycle session.
+        if record.get("State") == "IDENTITY_CONFLICT":
+            continue
+
+        identity_fields = (
+            "Underlying",
+            "Exchange",
+            "Instrument Token",
+            "Expiry",
+            "Strike",
+            "Option Type",
+        )
+
+        identity_updates = {}
+        identity_conflicts = []
+
+        for field in identity_fields:
+            incoming = movement.get(field)
+            existing = record.get(field)
+
+            if incoming is None:
+                continue
+
+            if existing is None:
+                identity_updates[field] = incoming
+            elif existing != incoming:
+                identity_conflicts.append({
+                    "Field": field,
+                    "Expected": existing,
+                    "Received": incoming,
+                })
+
+        if identity_conflicts:
+            previous_state = record.get("State", "NEW")
+            record["State"] = "IDENTITY_CONFLICT"
+            record["Identity Conflict Detected"] = True
+            record["Identity Conflicts"] = identity_conflicts
+
+            state_history = record.get("State History")
+            if not isinstance(state_history, list):
+                state_history = []
+                record["State History"] = state_history
+
+            state_history.append({
+                "From": previous_state,
+                "To": "IDENTITY_CONFLICT",
+                "Observation Count": len(
+                    record.get("Observations", [])
+                ),
+                "Identity Conflicts": identity_conflicts,
+            })
+            continue
+
+        record.update(identity_updates)
+
+        if not _valid_numeric_evidence(movement):
+            if record.get("State") != "INSUFFICIENT_DATA":
+                record["Last Valid State"] = record.get("State", "NEW")
+            record["State"] = "INSUFFICIENT_DATA"
+            continue
+
         recent_movement = movement.get("Recent Movement %")
         latest_price = movement.get("Latest Price")
 
@@ -348,12 +455,17 @@ def update_candidate_lifecycle(
 
         record["Observations"].append(snapshot)
 
-        previous_state = record["State"]
+        previous_state = record.get(
+            "Last Valid State",
+            record["State"],
+        )
 
         new_state = _classify_lifecycle(
             previous_state,
             record["Observations"],
         )
+
+        record.pop("Last Valid State", None)
 
         if previous_state != new_state:
             record["State History"].append({
@@ -405,6 +517,8 @@ def get_lifecycle_summary(
         "MOMENTUM_SHIFT_DOWN": 0,
         "WEAKENING": 0,
         "DROPPED": 0,
+        "INSUFFICIENT_DATA": 0,
+        "IDENTITY_CONFLICT": 0,
     }
 
     for record in lifecycle_store.values():

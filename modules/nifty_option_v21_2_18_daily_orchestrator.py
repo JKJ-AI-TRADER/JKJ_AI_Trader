@@ -78,6 +78,7 @@ def run_v21_2_18_daily_orchestrator(
     window_seconds: int = 60,
     interval_seconds: int = 15,
     kite: Any = None,
+    instruments: Optional[list] = None,
 ) -> Dict[str, Any]:
     """
     Run one controlled V21.2.18 daily-orchestration step.
@@ -222,6 +223,7 @@ def run_v21_2_18_daily_orchestrator(
         baseline_capture = capture_915_baseline(
             kite,
             strikes_each_side=strikes_each_side,
+            instruments=instruments,
         )
 
         result["Baseline Capture Result"] = baseline_capture

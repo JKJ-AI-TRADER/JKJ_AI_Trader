@@ -190,6 +190,47 @@ def test_risk_reward_must_match_prices():
     print("Risk/Reward Consistency: PASS")
 
 
+def test_instrument_token_preserved():
+    data = make_qualification()
+    data["Instrument Token"] = 123456
+
+    result = prepare_paper_trade_entry(
+        paper_trade_qualification=data,
+        quantity=75,
+        trade_id="JKJ-V15-TOKEN-001",
+    )
+
+    assert result["Status"] == "PREPARED"
+    assert result["Instrument Token"] == 123456
+
+
+def test_invalid_instrument_tokens_rejected():
+    for token in (0, -1, True, False, "123456", 123.0):
+        data = make_qualification()
+        data["Instrument Token"] = token
+
+        result = prepare_paper_trade_entry(
+            paper_trade_qualification=data,
+            quantity=75,
+            trade_id="JKJ-V15-TOKEN-002",
+        )
+
+        assert result["Status"] == "REJECTED", (
+            repr(token), result
+        )
+
+
+def test_legacy_input_without_instrument_token():
+    result = prepare_paper_trade_entry(
+        paper_trade_qualification=make_qualification(),
+        quantity=75,
+        trade_id="JKJ-V15-TOKEN-003",
+    )
+
+    assert result["Status"] == "PREPARED"
+    assert "Instrument Token" not in result
+
+
 if __name__ == "__main__":
 
     test_permitted_setup()
@@ -200,6 +241,9 @@ if __name__ == "__main__":
     test_fractional_boolean_and_nonfinite_quantities()
     test_invalid_entry_stop_target_relationships()
     test_risk_reward_must_match_prices()
+    test_instrument_token_preserved()
+    test_invalid_instrument_tokens_rejected()
+    test_legacy_input_without_instrument_token()
 
     print()
     print(

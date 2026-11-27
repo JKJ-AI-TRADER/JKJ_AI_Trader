@@ -24,7 +24,7 @@ V12.1 Real-Market Observer
     ↓
 Observation Record
 """
-
+import math
 from modules.intraday_zerodha_option_adapter import (
     adapt_zerodha_option_quote,
 )
@@ -119,14 +119,14 @@ def capture_candidate_observation(
             "Trading Symbol": trading_symbol,
         }
 
-    nifty_spot = nifty_quote.get(
-        "last_price"
-    )
+    nifty_spot = nifty_quote.get("last_price")
 
-    if not isinstance(
-        nifty_spot,
-        (int, float),
-    ) or nifty_spot <= 0:
+    if (
+        isinstance(nifty_spot, bool)
+        or not isinstance(nifty_spot, (int, float))
+        or not math.isfinite(nifty_spot)
+        or nifty_spot <= 0
+    ):
         return {
             "Status": "REJECTED",
             "Reason": "Invalid NIFTY spot price.",

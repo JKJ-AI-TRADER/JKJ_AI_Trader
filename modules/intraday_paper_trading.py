@@ -33,11 +33,20 @@ Wisdom Before Wealth.
 """
 
 import math
+from copy import deepcopy
 
 from modules.intraday_trade_logger import (
     create_trade_record,
     update_peak_price,
     record_sell_event,
+)
+
+from modules.paper_trade_id_registry import DuplicateTradeIDError
+
+from modules.paper_trade_journal import (
+    PaperTradeJournalError,
+    open_trade_with_journal,
+    save_trade_snapshot,
 )
 
 from modules.intraday_position_slicing import (
@@ -76,6 +85,7 @@ def open_paper_trade(
     option_type=None,
     underlying=None,
     entry_time=None,
+    instrument_token=None,
 ):
     """
     Open a new paper-trading position.
@@ -97,7 +107,27 @@ def open_paper_trade(
         momentum_score=momentum_score,
         entry_status=entry_status,
         entry_reason=entry_reason,
+        instrument_token=instrument_token,
     )
+
+    # Preserve existing validation: invalid records do not reserve IDs.
+    if not isinstance(trade, dict) or trade.get("Status") != "OPEN":
+        return trade
+
+    try:
+        open_trade_with_journal(trade)
+    except DuplicateTradeIDError:
+        return {
+            "Status": "ERROR",
+            "Reason": "Duplicate Trade ID rejected",
+            "Trade ID": trade_id,
+        }
+    except PaperTradeJournalError:
+        return {
+            "Status": "ERROR",
+            "Reason": "Trade ID registry unavailable; trade opening blocked",
+            "Trade ID": trade_id,
+        }
 
     return trade
 
@@ -141,6 +171,9 @@ def update_paper_price(
             "Reason": "Current price must be greater than zero",
         }
 
+    # Preserve the complete in-memory state if persistence fails.
+    state_before = deepcopy(trade)
+
     update_peak_price(
         trade,
         current_price,
@@ -150,6 +183,16 @@ def update_paper_price(
         current_price,
         4,
     )
+
+    try:
+        save_trade_snapshot(trade)
+    except PaperTradeJournalError:
+        trade.clear()
+        trade.update(state_before)
+        return {
+            "Status": "ERROR",
+            "Reason": "Trade journal update failed; in-memory state restored",
+        }
 
     entry_price = trade.get("Entry Price", 0)
 
@@ -195,15 +238,11 @@ def process_paper_exit(
     timestamp=None,
 ):
     """
-    Process an exit signal.
+    Process and persist one complete paper-exit operation.
 
-    The Position & Slicing Engine decides HOW MUCH to exit.
-
-    This function then records that paper SELL.
-
-    For V1, gross_pnl is supplied by the test/calling layer.
-    Later versions can calculate it automatically from the
-    actual entry and exit prices.
+    Price updates, HOLD/NO ACTION decisions, and SELL mutations
+    are persisted as one snapshot transaction. Failed operations
+    restore the complete in-memory trade state.
     """
 
     if not isinstance(trade, dict):
@@ -231,109 +270,127 @@ def process_paper_exit(
             "Reason": "Current price must be greater than zero",
         }
 
-    # Save price-related state. If the sell is rejected later, restore
-    # these fields so the rejected operation has no partial side effects.
-    missing_price_state = object()
-    price_state_keys = (
-        "Current Price",
-        "Peak Price",
-        "Peak Profit %",
-    )
-    price_state_before = {
-        key: trade.get(key, missing_price_state)
-        for key in price_state_keys
-    }
+    state_before = deepcopy(trade)
 
-    # Update price / peak for slicing calculations.
-    update_result = update_paper_price(
-        trade,
-        current_price,
-    )
-    if update_result.get("Status") != "UPDATED":
+    def restore_state():
+        trade.clear()
+        trade.update(state_before)
+
+    def persist_state():
+        try:
+            save_trade_snapshot(trade)
+            return True
+        except PaperTradeJournalError:
+            restore_state()
+            return False
+
+    # Update price and peak in memory without an intermediate commit.
+    update_peak_price(trade, current_price)
+    trade["Current Price"] = round(current_price, 4)
+
+    current_quantity = trade.get("Current Quantity", 0)
+
+    if (
+        isinstance(current_quantity, bool)
+        or not isinstance(current_quantity, int)
+        or current_quantity <= 0
+    ):
+        restore_state()
         return {
             "Status": "ERROR",
-            "Reason": update_result.get(
-                "Reason", "Current price update failed"
+            "Reason": "No valid open quantity remaining",
+        }
+
+    try:
+        slicing_result = calculate_slice_plan(
+            total_quantity=trade.get(
+                "Original Quantity",
+                current_quantity,
             ),
-        }
-
-    current_quantity = trade.get(
-        "Current Quantity",
-        0,
-    )
-
-    if current_quantity <= 0:
+            current_quantity=current_quantity,
+            entry_price=trade.get("Entry Price", 0),
+            current_price=current_price,
+            peak_price=trade.get("Peak Price", current_price),
+            exit_signal=exit_signal,
+            momentum_status=momentum_status,
+            volume_status=volume_status,
+            underlying_status=underlying_status,
+            structure_status=structure_status,
+        )
+    except Exception:
+        restore_state()
         return {
             "Status": "ERROR",
-            "Reason": "No open quantity remaining",
+            "Reason": "Exit slicing calculation failed; trade state restored",
         }
 
-    # -----------------------------------------------------
-    # Calculate slicing decision
-    # -----------------------------------------------------
-
-    slicing_result = calculate_slice_plan(
-        total_quantity=trade.get(
-            "Original Quantity",
-            current_quantity,
-        ),
-        current_quantity=current_quantity,
-        entry_price=trade.get(
-            "Entry Price",
-            0,
-        ),
-        current_price=current_price,
-        peak_price=trade.get(
-            "Peak Price",
-            current_price,
-        ),
-        exit_signal=exit_signal,
-        momentum_status=momentum_status,
-        volume_status=volume_status,
-        underlying_status=underlying_status,
-        structure_status=structure_status,
-    )
-
-    if slicing_result.get("Position Status") == "NO ACTION":
+    if not isinstance(slicing_result, dict):
+        restore_state()
         return {
-            "Status": "NO ACTION",
-            "Reason": slicing_result.get("Reason"),
-            "Slicing Result": slicing_result,
+            "Status": "ERROR",
+            "Reason": "Invalid exit slicing result; trade state restored",
         }
 
-    exit_quantity = slicing_result.get(
-        "Exit Quantity",
-        0,
-    )
+    position_status = slicing_result.get("Position Status")
 
-    if exit_quantity <= 0:
+    if position_status == "NO ACTION":
+        restore_state()
         return {
-            "Status": "HOLD",
+            "Status": "ERROR",
             "Reason": slicing_result.get(
                 "Reason",
-                "No exit quantity recommended",
+                "Exit slicing rejected the trade inputs",
             ),
             "Slicing Result": slicing_result,
         }
 
-    # -----------------------------------------------------
-    # Calculate gross P&L automatically if not supplied
-    # -----------------------------------------------------
+    if position_status not in {"HOLD", "PARTIAL EXIT", "FULL EXIT"}:
+        restore_state()
+        return {
+            "Status": "ERROR",
+            "Reason": "Unrecognized exit slicing decision; trade state restored",
+        }
+
+    exit_quantity = slicing_result.get("Exit Quantity")
+
+    if isinstance(exit_quantity, bool) or not isinstance(exit_quantity, int):
+        restore_state()
+        return {
+            "Status": "ERROR",
+            "Reason": "Invalid exit quantity; trade state restored",
+        }
+
+    if position_status == "HOLD":
+        if exit_quantity != 0:
+            restore_state()
+            return {
+                "Status": "ERROR",
+                "Reason": "HOLD decision contains a non-zero exit quantity",
+            }
+
+        if not persist_state():
+            return {
+                "Status": "ERROR",
+                "Reason": "Journal persistence failed; trade state restored",
+            }
+
+        return {
+            "Status": "HOLD",
+            "Reason": slicing_result.get("Reason", "Position retained"),
+            "Slicing Result": slicing_result,
+        }
+
+    if exit_quantity <= 0 or exit_quantity > current_quantity:
+        restore_state()
+        return {
+            "Status": "ERROR",
+            "Reason": "Exit quantity is outside the valid open position",
+        }
 
     if gross_pnl is None:
-
-        entry_price = trade.get(
-            "Entry Price",
-            0,
-        )
-
         gross_pnl = (
-            current_price - entry_price
+            current_price - trade.get("Entry Price", 0)
         ) * exit_quantity
-
-    # -----------------------------------------------------
-    # Record paper SELL
-    # -----------------------------------------------------
 
     sell_result = record_sell_event(
         trade=trade,
@@ -347,17 +404,27 @@ def process_paper_exit(
     )
 
     if sell_result.get("Status") != "RECORDED":
-        for key, value in price_state_before.items():
-            if value is missing_price_state:
-                trade.pop(key, None)
-            else:
-                trade[key] = value
+        restore_state()
+        return {
+            "Status": sell_result.get("Status", "ERROR"),
+            "Exit Quantity": exit_quantity,
+            "Remaining Quantity": trade.get("Current Quantity"),
+            "Trade Status": trade.get("Status"),
+            "Slicing Result": slicing_result,
+            "Sell Result": sell_result,
+        }
+
+    if not persist_state():
+        return {
+            "Status": "ERROR",
+            "Reason": "Journal persistence failed; complete exit operation rolled back",
+            "Exit Quantity": exit_quantity,
+            "Slicing Result": slicing_result,
+            "Sell Result": sell_result,
+        }
 
     return {
-        "Status": sell_result.get(
-            "Status",
-            "ERROR",
-        ),
+        "Status": sell_result.get("Status", "ERROR"),
         "Exit Quantity": exit_quantity,
         "Remaining Quantity": sell_result.get(
             "Remaining Quantity",

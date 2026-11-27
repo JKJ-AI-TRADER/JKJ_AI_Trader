@@ -74,6 +74,10 @@ from modules.nifty_option_v21_2_22_c_evidence_reconciliation import (
     reconcile_candidates,
 )
 
+from modules.nifty_option_v21_2_22_d_final_evidence_gate import (
+    evaluate_final_evidence_gate,
+)
+
 
 def main():
 
@@ -278,14 +282,14 @@ def main():
     )
 
     if lifecycle_result.get("Status") != (
-        "DISCOVERY_LIFECYCLE_ADAPTER_COMPLETE"
+        "DISCOVERY_TO_LIFECYCLE_ADAPTER_COMPLETE"
     ):
         raise RuntimeError(
             "V21.2.23.4 lifecycle adaptation failed."
         )
 
     lifecycle_store = lifecycle_result.get(
-        "Candidate Lifecycle",
+        "Lifecycle Store",
         {},
     )
 
@@ -443,10 +447,18 @@ def main():
     )
 
     if momentum_result.get("Status") != (
-        "MOMENTUM_EVALUATION_COMPLETE"
+        "UNIFIED_MOMENTUM_COMPLETE"
     ):
         raise RuntimeError(
             "V12.6 momentum evaluation failed."
+        )
+
+    if (
+        momentum_result.get("Live Order") is not False
+        or momentum_result.get("Paper Trade") is not False
+    ):
+        raise RuntimeError(
+            "V12.6 momentum safety flags are not explicitly disabled."
         )
 
     print(
@@ -471,13 +483,45 @@ def main():
             "V21.2.22-C reconciliation failed."
         )
 
+    if (
+        reconciliation_result.get("Live Order") is not False
+        or reconciliation_result.get("Paper Trade") is not False
+    ):
+        raise RuntimeError(
+            "V21.2.22-C safety flags are not explicitly disabled."
+        )
+
+    # ---------------------------------------------------------
+    # 13. V21.2.22-D Final Evidence Gate
+    # ---------------------------------------------------------
+
+    final_evidence_result = evaluate_final_evidence_gate(
+        reconciliation_result
+    )
+
+    if final_evidence_result.get("Status") != (
+        "FINAL_EVIDENCE_GATE_COMPLETE"
+    ):
+        raise RuntimeError(
+            "V21.2.22-D final evidence gate rejected its input: "
+            f"{final_evidence_result.get('Reason', 'No reason supplied.')}"
+        )
+
+    if (
+        final_evidence_result.get("Live Order") is not False
+        or final_evidence_result.get("Paper Trade") is not False
+    ):
+        raise RuntimeError(
+            "V21.2.22-D safety flags are not explicitly disabled."
+        )
+
     # ---------------------------------------------------------
     # 13. Final summary
     # ---------------------------------------------------------
 
     print()
     print("=" * 80)
-    print("V21.2.23 → V21.2.22-C REAL-MARKET TEST RESULT")
+    print("V21.2.23 → V21.2.22-D REAL-MARKET EVIDENCE TEST RESULT")
     print("=" * 80)
 
     print(
@@ -551,6 +595,29 @@ def main():
         ),
     )
 
+    print(
+        "V21.2.22-D:",
+        final_evidence_result.get("Status"),
+    )
+
+    print(
+        "D Accepted Candidates:",
+        final_evidence_result.get("Accepted Candidate Count", 0),
+    )
+
+    print(
+        "D Rejected Candidates:",
+        final_evidence_result.get("Rejected Candidate Count", 0),
+    )
+
+    print(
+        "D Accepted Symbols:",
+        [
+            item.get("Trading Symbol")
+            for item in final_evidence_result.get("Accepted Candidates", [])
+        ],
+    )
+
     print()
     print("Live Order: False")
     print("Paper Trade: False")
@@ -558,7 +625,7 @@ def main():
 
     print()
     print("=" * 80)
-    print("V21.2.23 → V21.2.22-C TEST COMPLETE")
+    print("V21.2.23 → V21.2.22-D TEST COMPLETE")
     print("=" * 80)
 
 
