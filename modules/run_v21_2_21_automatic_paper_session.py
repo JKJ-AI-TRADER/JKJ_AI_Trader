@@ -23,6 +23,10 @@ from modules.nifty_option_v21_2_21_automated_engine import (
     run_v21_2_21_automated_engine,
 )
 
+from modules.nifty_option_v21_2_18_5_3_intraday_observation_store import (
+    create_intraday_observation_store,
+)
+
 from modules.paper_trade_journal import (
     PaperTradeJournalError,
     get_trade_snapshot,
@@ -177,6 +181,13 @@ def check_active_trade(trade_id):
 
 
 def run_automatic_paper_session() -> None:
+    # Persist observation/lifecycle/recovery state across engine cycles.
+    # Candidates can therefore develop progressively throughout the
+    # trading session instead of resetting after every 4-observation cycle.
+    observation_store = create_intraday_observation_store()
+    lifecycle_store = {}
+    recovery_journey_store = {}
+
     print()
     print("=" * 75)
     print("JKJ AI TRADER — V21.2.21 AUTOMATIC PAPER SESSION")
@@ -252,7 +263,15 @@ def run_automatic_paper_session() -> None:
             print("=" * 75)
             print("No further paper entries will be opened today.")
             print("Session monitoring will continue until 15:30.")
-            break
+
+            try:
+                sleep_time.sleep(SCAN_INTERVAL_SECONDS)
+            except KeyboardInterrupt:
+                print()
+                print("Manual stop requested.")
+                break
+
+            continue
 
         # ---------------------------------------------------------
         # If a trade is already open, do not request another
@@ -336,6 +355,9 @@ def run_automatic_paper_session() -> None:
                 paper_trade_quantity=None,
                 paper_trade_id=None,
                 buyability_scan_enabled=False,
+                observation_store=observation_store,
+                lifecycle_store=lifecycle_store,
+                recovery_journey_store=recovery_journey_store,
             )
 
         except KeyboardInterrupt:

@@ -1056,14 +1056,14 @@ def run_persistent_observer(
             )
 
         record_result = record_scan_observations(
-            store,
+            observation_store,
             {
                 "Results": current_results,
             },
         )
 
         analysis = analyze_intraday_store(
-            store
+            observation_store
         )
         update_candidate_lifecycle(
             lifecycle_store,
@@ -1146,12 +1146,12 @@ def run_persistent_observer(
 
     store_summary = (
         get_intraday_store_summary(
-            store
+            observation_store
         )
     )
 
     final_analysis = analyze_intraday_store(
-        store
+        observation_store
     )
 
     print()
