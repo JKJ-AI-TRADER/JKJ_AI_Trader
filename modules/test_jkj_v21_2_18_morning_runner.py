@@ -101,7 +101,7 @@ class MorningRunnerTests(unittest.TestCase):
             patch.object(
                 runner, "validate_stored_baseline",
                 return_value=(True, "Mock valid baseline"),
-            ),
+            ) as mock_baseline,
             patch.object(
                 runner, "get_runner_action",
                 return_value="LATE_START_WITH_BASELINE",
@@ -114,19 +114,45 @@ class MorningRunnerTests(unittest.TestCase):
                     "Paper Trade": False,
                 },
             ) as mock_orchestrator,
+            patch.object(
+                runner, "run_equity_intraday_cycle",
+                return_value={
+                    "Status": "EQUITY_OBSERVATION_COMPLETE",
+                    "Qualified Candidates": [],
+                    "Live Order": False,
+                    "Paper Trade": False,
+                },
+            ) as mock_equity,
+            patch.object(
+                runner, "run_early_momentum_paper_runner",
+                return_value={
+                    "Status": "OBSERVATION_COMPLETE",
+                    "Paper Trade": False,
+                    "Live Order": False,
+                },
+            ) as mock_early,
         ):
             mock_datetime.now.return_value = market_time
             result = runner.run_morning_runner()
 
-        self.assertEqual(
-            result["Status"], "LATE_START_OBSERVATION_ATTEMPTED"
-        )
+        self.assertEqual(result["Status"], "BASELINE_CONFIRMED")
         self.assertEqual(
             result["Orchestrator_Status"], "BASELINE_REQUIRED"
         )
+        self.assertEqual(
+            result["Orchestrator_Result"]["Status"], "BASELINE_REQUIRED"
+        )
+        self.assertEqual(
+            result["Early_Momentum_Paper_Runner_Result"]["Status"],
+            "OBSERVATION_COMPLETE",
+        )
+        self.assertEqual(mock_baseline.call_count, 2)
+        mock_orchestrator.assert_called_once()
+        mock_equity.assert_called_once_with(kite=None)
+        mock_early.assert_called_once_with(kite=None)
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
-        mock_orchestrator.assert_called_once()
+
 
     def test_orchestrator_exception_returns_safe_failure(self):
         market_time = datetime(2026, 10, 9, 10, 0, tzinfo=IST)
@@ -223,6 +249,23 @@ class MorningRunnerTests(unittest.TestCase):
                     "Paper Trade": False,
                 },
             ) as mock_orchestrator,
+            patch.object(
+                runner, "run_equity_intraday_cycle",
+                return_value={
+                    "Status": "NO_QUALIFIED_CANDIDATES",
+                    "Qualified Candidates": [],
+                    "Live Order": False,
+                    "Paper Trade": False,
+                },
+            ) as mock_equity,
+            patch.object(
+                runner, "run_early_momentum_paper_runner",
+                return_value={
+                    "Status": "OBSERVATION_COMPLETE",
+                    "Paper Trade": False,
+                    "Live Order": False,
+                },
+            ) as mock_early,
         ):
             mock_datetime.now.side_effect = [
                 prep_time, prep_time, prep_time,
@@ -238,6 +281,8 @@ class MorningRunnerTests(unittest.TestCase):
             kite=None,
             instruments=instrument_data,
         )
+        mock_equity.assert_called_once_with(kite=None)
+        mock_early.assert_called_once_with(kite=None)
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 

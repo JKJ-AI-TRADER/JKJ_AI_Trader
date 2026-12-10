@@ -207,12 +207,20 @@ def run_morning_runner(kite=None):
 
         orchestrator_status = result.get("Status", "UNKNOWN")
         print("Orchestrator outcome:", orchestrator_status)
-        return _result(
-            "LATE_START_OBSERVATION_ATTEMPTED",
-            Baseline_Validation=reason,
-            Orchestrator_Status=orchestrator_status,
-            Orchestrator_Result=result,
-        )
+
+        # Revalidate the existing baseline; never capture or backfill it here.
+        valid, why = validate_stored_baseline(datetime.now(IST))
+        status = "BASELINE_CONFIRMED" if valid else "BASELINE_NOT_CONFIRMED"
+        print("Late-start baseline:", status, "|", why)
+
+        if not valid:
+            print("Dependent observation stages: NOT STARTED")
+            return _result(
+                status,
+                Reason=why,
+                Orchestrator_Status=orchestrator_status,
+                Orchestrator_Result=result,
+            )
 
     if action == "WAIT_FOR_PREMARKET":
         now = datetime.now(IST)
@@ -281,60 +289,62 @@ def run_morning_runner(kite=None):
             hour=9, minute=15, second=0, microsecond=0
         ))
 
-    invocation_time = datetime.now(IST)
-    if not CAPTURE_START <= invocation_time.time() <= CAPTURE_END:
-        valid, why = validate_stored_baseline(invocation_time)
-        status = "BASELINE_CONFIRMED" if valid else "BASELINE_WINDOW_MISSED"
-        print("Status:", status, "|", why)
-        return _result(status, Reason=why)
+    # Late-start runs reuse the validated baseline and skip capture.
+    if action != "LATE_START_WITH_BASELINE":
+        invocation_time = datetime.now(IST)
+        if not CAPTURE_START <= invocation_time.time() <= CAPTURE_END:
+            valid, why = validate_stored_baseline(invocation_time)
+            status = "BASELINE_CONFIRMED" if valid else "BASELINE_WINDOW_MISSED"
+            print("Status:", status, "|", why)
+            return _result(status, Reason=why)
 
-    # Exactly one orchestrator call in the capture-stage path.
-    print("Invoking daily orchestrator once...")
-    try:
-        result = run_v21_2_18_daily_orchestrator(
-            window_seconds=60,
-            interval_seconds=15,
-            kite=kite,
-            instruments=(
-                prep.get("NFO Instrument Data")
-                if isinstance(prep, dict)
-                else None
-            ),
-        )
-    except Exception as exc:
-        reason = f"Daily orchestrator failed: {type(exc).__name__}: {exc}"
-        print("Status: ORCHESTRATOR_FAILED")
-        print("Reason:", reason)
-        return _result("ORCHESTRATOR_FAILED", Reason=reason)
+        # Exactly one orchestrator call in the capture-stage path.
+        print("Invoking daily orchestrator once...")
+        try:
+            result = run_v21_2_18_daily_orchestrator(
+                window_seconds=60,
+                interval_seconds=15,
+                kite=kite,
+                instruments=(
+                    prep.get("NFO Instrument Data")
+                    if isinstance(prep, dict)
+                    else None
+                ),
+            )
+        except Exception as exc:
+            reason = f"Daily orchestrator failed: {type(exc).__name__}: {exc}"
+            print("Status: ORCHESTRATOR_FAILED")
+            print("Reason:", reason)
+            return _result("ORCHESTRATOR_FAILED", Reason=reason)
 
-    valid, why = validate_stored_baseline(datetime.now(IST))
-    status = "BASELINE_CONFIRMED" if valid else "BASELINE_NOT_CONFIRMED"
+        valid, why = validate_stored_baseline(datetime.now(IST))
+        status = "BASELINE_CONFIRMED" if valid else "BASELINE_NOT_CONFIRMED"
 
-    print("Orchestrator:", result.get("Status"))
-    print("Baseline:", status, "|", why)
+        print("Orchestrator:", result.get("Status"))
+        print("Baseline:", status, "|", why)
 
-    capture_result = result.get("Baseline Capture Result")
-    if isinstance(capture_result, dict):
-        print("Capture status:", capture_result.get("Status", "UNKNOWN"))
-        if capture_result.get("Reason"):
-            print("Capture reason:", capture_result["Reason"])
-    else:
-        print("Capture result: Not returned by orchestrator.")
+        capture_result = result.get("Baseline Capture Result")
+        if isinstance(capture_result, dict):
+            print("Capture status:", capture_result.get("Status", "UNKNOWN"))
+            if capture_result.get("Reason"):
+                print("Capture reason:", capture_result["Reason"])
+        else:
+            print("Capture result: Not returned by orchestrator.")
 
-    save_result = result.get("Baseline Save Result")
-    if isinstance(save_result, dict):
-        print("Save status:", save_result.get("Status", "UNKNOWN"))
-        if save_result.get("Reason"):
-            print("Save reason:", save_result["Reason"])
-    else:
-        print("Save result: Not returned; capture may not have completed.")
+        save_result = result.get("Baseline Save Result")
+        if isinstance(save_result, dict):
+            print("Save status:", save_result.get("Status", "UNKNOWN"))
+            if save_result.get("Reason"):
+                print("Save reason:", save_result["Reason"])
+        else:
+            print("Save result: Not returned; capture may not have completed.")
 
-    if status != "BASELINE_CONFIRMED":
-        print("Early Momentum Paper Runner: NOT STARTED")
-        print("Reason: 09:15 baseline is not confirmed.")
-        return _result(status, Reason=why, Orchestrator_Result=result)
+        if status != "BASELINE_CONFIRMED":
+            print("Early Momentum Paper Runner: NOT STARTED")
+            print("Reason: 09:15 baseline is not confirmed.")
+            return _result(status, Reason=why, Orchestrator_Result=result)
 
-    # ------------------------------------------------------------
+        # ------------------------------------------------------------
     # Equity intraday qualification cycle
     # ------------------------------------------------------------
     # Deliberately kept outside the NIFTY/options 15-second
@@ -426,6 +436,7 @@ def run_morning_runner(kite=None):
         Reason=why,
         Orchestrator_Result=result,
         Early_Momentum_Paper_Runner_Result=early_paper_result,
+        Orchestrator_Status=result.get("Status", "UNKNOWN"),
     )
 
 
