@@ -17,6 +17,9 @@ def complete_history():
     for index, price in enumerate(prices, start=1):
         history.append([{
             "Trading Symbol": SYMBOL,
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
             "Option Type": "CE",
             "Strike": 23000,
             "Expiry": "2026-11-03",
@@ -66,6 +69,8 @@ def complete_confirmation():
         "Confirmed Candidates": [{
             "Trading Symbol": SYMBOL,
             "Option Type": "CE",
+            "Underlying Confirmation": "CONFIRMED",
+            "Entry Evaluation": "PENDING_EVIDENCE",
         }],
         "Rejected Candidates": [],
         "Confirmed Candidate Count": 1,
@@ -92,6 +97,65 @@ class DiscoveryLifecycleAdapterIntegrityTests(unittest.TestCase):
         self.assertTrue(result["Confirmation Filter Applied"])
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
+
+        # Four raw observations must remain in the observation store.
+        symbol = next(iter(result["Observation Store"]))
+        self.assertEqual(
+            len(result["Observation Store"][symbol]),
+            4,
+        )
+
+        # One lifecycle update is expected from one aggregate analysis.
+        lifecycle_record = result["Lifecycle Store"][symbol]
+        self.assertEqual(
+            len(lifecycle_record["Observations"]),
+            1,
+        )
+
+        # Verify contract identity survives every pipeline handoff.
+        expected_identity = {
+            "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": 123456,
+        }
+
+        for observation in result["Observation Store"][symbol]:
+            for field, expected in expected_identity.items():
+                self.assertEqual(observation.get(field), expected, field)
+
+        analysis = result["Analysis"][symbol]
+        for field, expected in expected_identity.items():
+            self.assertEqual(analysis.get(field), expected, field)
+
+        # Verify identity reaches the V21.2.19 lifecycle snapshot.
+        latest = lifecycle_record["Latest"]
+        for field, expected in expected_identity.items():
+            self.assertEqual(latest.get(field), expected, field)
+
+        # Verify that qualification evidence reaches the latest snapshot.
+        for field in (
+            "Recent Movement %",
+            "Movement Since 9:15 %",
+            "Latest Velocity %/sec",
+            "Latest Acceleration %/sec2",
+            "Latest Price",
+            "Observation Count",
+            "Movement State",
+            "Movement Quality Status",
+        ):
+            self.assertIsNotNone(latest.get(field), field)
+
+        self.assertEqual(latest["Observation Count"], 4)
+        self.assertGreater(latest["Latest Price"], 0)
+
+        # Lifecycle tracking evidence must also be retained.
+        for field in (
+            "Peak Movement %",
+            "Giveback From Peak %",
+            "Current Recovery %",
+            "Maximum Recovery %",
+        ):
+            self.assertIsNotNone(lifecycle_record.get(field), field)
 
     def test_missing_confirmation_is_rejected(self):
         result = adapt_discovery_to_lifecycle(
@@ -222,6 +286,50 @@ class DiscoveryLifecycleAdapterIntegrityTests(unittest.TestCase):
             result["Status"],
             "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
         )
+
+
+    def test_invalid_observation_count_is_rejected(self):
+        for value in (4.0, True, "4", None):
+            with self.subTest(value=value):
+                early = complete_early_entry()
+                early["Observation Count"] = value
+                result = adapt_discovery_to_lifecycle(
+                    early, complete_confirmation()
+                )
+                self.assertEqual(
+                    result["Status"],
+                    "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
+                )
+
+    def test_confirmed_candidate_requires_confirmed_underlying_evidence(self):
+        for value in (None, "NOT_CONFIRMED", "CONFIRMED "):
+            with self.subTest(value=value):
+                confirmation = complete_confirmation()
+                confirmation["Confirmed Candidates"][0][
+                    "Underlying Confirmation"
+                ] = value
+                result = adapt_discovery_to_lifecycle(
+                    complete_early_entry(), confirmation
+                )
+                self.assertEqual(
+                    result["Status"],
+                    "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
+                )
+
+    def test_confirmed_candidate_requires_pending_evidence(self):
+        for value in (None, "APPROVED", "REJECTED", "PENDING"):
+            with self.subTest(value=value):
+                confirmation = complete_confirmation()
+                confirmation["Confirmed Candidates"][0][
+                    "Entry Evaluation"
+                ] = value
+                result = adapt_discovery_to_lifecycle(
+                    complete_early_entry(), confirmation
+                )
+                self.assertEqual(
+                    result["Status"],
+                    "DISCOVERY_LIFECYCLE_ADAPTER_REJECTED",
+                )
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ Safety:
 - NO POSITION SIZING
 """
 
+import math
+from datetime import date
 from typing import Any, Dict, List
 
 
@@ -24,6 +26,94 @@ LIVE_ORDER = False
 PAPER_TRADE = False
 
 DEFAULT_MAX_SELECTED = 10
+
+
+def _valid_contract_identity(candidate: Dict[str, Any]) -> bool:
+    """Require complete, valid NIFTY broker contract identity."""
+
+    if candidate.get("Underlying") != "NIFTY":
+        return False
+
+    if candidate.get("Exchange") != "NFO":
+        return False
+
+    token = candidate.get("Instrument Token")
+    if (
+        isinstance(token, bool)
+        or not isinstance(token, int)
+        or token <= 0
+    ):
+        return False
+
+    symbol = candidate.get("Trading Symbol")
+    if (
+        not isinstance(symbol, str)
+        or not symbol
+        or symbol != symbol.strip()
+    ):
+        return False
+
+    expiry = candidate.get("Expiry")
+    if not isinstance(expiry, str) or not expiry:
+        return False
+
+    try:
+        parsed_expiry = date.fromisoformat(expiry)
+    except ValueError:
+        return False
+
+    if parsed_expiry.isoformat() != expiry:
+        return False
+
+    option_type = candidate.get("Option Type")
+    if option_type not in ("CE", "PE"):
+        return False
+
+    strike = candidate.get("Strike")
+    if isinstance(strike, bool):
+        return False
+
+    try:
+        strike_value = float(strike)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+    return math.isfinite(strike_value) and strike_value > 0
+
+
+def _bounded_competition_score(
+    movement: Any,
+    acceleration: Any,
+) -> float:
+    """
+    Observation-only competition score.
+
+    Purpose:
+    - Preserve acceleration as the stronger early-surge signal.
+    - Allow meaningful movement to compete with a short acceleration spike.
+    - Bound both inputs so extreme raw values do not dominate selection.
+
+    This is NOT an entry score and NOT a trading score.
+    """
+
+    def bounded_value(value: Any) -> float:
+        if isinstance(value, bool):
+            return 0.0
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        if not math.isfinite(numeric):
+            return 0.0
+        return max(0.0, min(numeric, 10.0))
+
+    movement_value = bounded_value(movement)
+    acceleration_value = bounded_value(acceleration)
+
+    return (
+        (acceleration_value * 0.60)
+        + (movement_value * 0.40)
+    )
 
 
 def select_discovery_candidates(
@@ -90,21 +180,37 @@ def select_discovery_candidates(
         acceleration = candidate.get("Acceleration")
         state = candidate.get("Discovery State")
 
-        if not symbol:
+        if not isinstance(symbol, str) or not symbol.strip():
             continue
 
         if state != "DEVELOPING":
             continue
 
-        if movement is None or movement <= 0:
+        if not _valid_contract_identity(candidate):
             continue
 
-        if acceleration is None or acceleration <= 0:
+        def finite_positive_number(value: Any):
+            if isinstance(value, bool):
+                return None
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(numeric) or numeric <= 0:
+                return None
+            return numeric
+
+        movement_value = finite_positive_number(movement)
+        acceleration_value = finite_positive_number(acceleration)
+
+        if movement_value is None or acceleration_value is None:
             continue
 
         valid_candidates.append(
             {
                 **candidate,
+                "Movement %": movement_value,
+                "Acceleration": acceleration_value,
                 "Selection Status": "SELECTED_FOR_DEEP_OBSERVATION",
                 "Deep Observation": "PENDING",
                 "Live Order": False,
@@ -112,11 +218,20 @@ def select_discovery_candidates(
             }
         )
 
+    for candidate in valid_candidates:
+        candidate["Discovery Competition Score"] = (
+            _bounded_competition_score(
+                candidate.get("Movement %"),
+                candidate.get("Acceleration"),
+            )
+        )
+
     valid_candidates.sort(
         key=lambda item: (
-            -(item.get("Acceleration") or 0.0),
-            -(item.get("Movement %") or 0.0),
-            item.get("Trading Symbol", ""),
+            -item["Discovery Competition Score"],
+            -min(item["Acceleration"], 10.0),
+            -min(item["Movement %"], 10.0),
+            item["Trading Symbol"],
         )
     )
 
@@ -162,7 +277,9 @@ def select_discovery_candidates(
         "Selection Limit": max_selected,
         "Selection Rule": (
             "DEVELOPING + positive movement + positive acceleration; "
-            "sorted by acceleration, movement, symbol"
+            "bounded competition score = 60% acceleration + 40% movement; "
+            "acceleration and movement capped at 10; "
+            "then acceleration, movement, symbol as tie-breakers"
         ),
         "Source": "V21.2.23 Multi-Expiry Discovery",
         "Next Stage": "V21.2.19 Deep Observation",

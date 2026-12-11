@@ -273,6 +273,7 @@ def _validate_observed_quote(
     identity: Dict[str, Any],
     instrument: Dict[str, Any],
     max_age_seconds: int,
+    current_time: datetime,
 ) -> Dict[str, Any]:
     if not isinstance(observed, dict):
         return {
@@ -338,7 +339,12 @@ def _validate_observed_quote(
         else:
             trade_time = trade_time.astimezone(IST)
 
-        now = datetime.now(IST)
+        now = current_time
+        if now.tzinfo is None or now.utcoffset() is None:
+            now = now.replace(tzinfo=IST)
+        else:
+            now = now.astimezone(IST)
+
         age = (now - trade_time).total_seconds()
 
         if age < -5:
@@ -514,6 +520,7 @@ def monitor_existing_paper_position(
             identity=identity,
             instrument=instrument,
             max_age_seconds=max_quote_age_seconds,
+            current_time=current_time,
         )
 
         if quote_validation.get("Status") != "MONITOR_QUOTE_VALIDATED":
@@ -665,10 +672,13 @@ def monitor_existing_paper_position(
                 "Paper Trade": False,
             }
 
-        if exit_result.get("Status") == "ERROR":
+        if exit_result.get("Status") not in {"HOLD", "RECORDED"}:
             return {
                 "Status": "MONITOR_EXIT_PROCESSING_FAILED",
-                "Reason": exit_result.get("Reason"),
+                "Reason": (
+                    "Paper-exit processor returned an unsupported "
+                    "or unsuccessful status."
+                ),
                 "V10 Result": monitor_result,
                 "Exit Result": exit_result,
                 "Live Order": False,

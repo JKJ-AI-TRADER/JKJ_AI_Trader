@@ -43,6 +43,13 @@ from modules.nifty_option_momentum_evidence import (
 from modules.nifty_option_momentum_confirmation import (
     evaluate_momentum_confirmation,
 )
+from modules.nifty_option_v21_2_movement_quality import (
+    evaluate_movement_quality,
+)
+
+from modules.nifty_option_contract_identity import (
+    validate_observation_history,
+)
 
 
 def evaluate_unified_observation_momentum(
@@ -136,6 +143,9 @@ def evaluate_unified_observation_momentum(
         if not isinstance(observations, list):
             results.append({
                 "Trading Symbol": identity[0],
+                "Underlying": identity[1],
+                "Expiry": identity[2],
+                "Strike": identity[3],
                 "Option Type": identity[4],
                 "Status": "NOT_EVALUATED",
                 "Reason": (
@@ -147,10 +157,43 @@ def evaluate_unified_observation_momentum(
             })
             continue
 
+        base_identity = {
+            "Trading Symbol": identity[0],
+            "Underlying": identity[1],
+            "Expiry": identity[2],
+            "Strike": identity[3],
+            "Option Type": identity[4],
+        }
+
+        validated_identity, identity_error = (
+            validate_observation_history(
+                base_identity,
+                observations,
+            )
+        )
+
+        if identity_error:
+            results.append({
+                **base_identity,
+                "Status": "NOT_EVALUATED",
+                "Reason": (
+                    "Seven-field contract identity validation failed: "
+                    + identity_error
+                ),
+                "Live Order": False,
+                "Paper Trade": False,
+            })
+            continue
+
+        result_identity = {
+            **base_identity,
+            "Exchange": validated_identity[2],
+            "Instrument Token": validated_identity[3],
+        }
+
         if len(observations) < 4:
             results.append({
-                "Trading Symbol": identity[0],
-                "Option Type": identity[4],
+                **result_identity,
                 "Status": "NOT_EVALUATED",
                 "Reason": (
                     "Contract has fewer than "
@@ -160,6 +203,16 @@ def evaluate_unified_observation_momentum(
                 "Paper Trade": False,
             })
             continue
+
+        # -----------------------------------------------------
+        # V21.2 Movement Quality
+        # -----------------------------------------------------
+        #
+        # This is diagnostic/qualification evidence only.
+        # It does not modify V12.4, V12.5, V12.6, D, or D.1.
+        movement_quality = evaluate_movement_quality(
+            observations
+        )
 
         direction_results = []
         combined_results = []
@@ -183,15 +236,13 @@ def evaluate_unified_observation_momentum(
                 current_observation,
             )
 
-            if direction_result.get(
-                "Status"
-            ) != "INTERPRETED":
-                continue
+            # Preserve every interval. Invalid intervals must
+            # not disappear and make non-consecutive movements
+            # appear to be consecutive.
+            direction_results.append(direction_result)
 
-            direction_results.append(
-                direction_result
-            )
-
+            # Evaluate the matching combined interpretation for
+            # this exact interval, including rejected results.
             combined_result = (
                 _build_combined_interpretation(
                     previous_observation,
@@ -199,13 +250,7 @@ def evaluate_unified_observation_momentum(
                 )
             )
 
-            if combined_result.get(
-                "Status"
-            ) == "INTERPRETED":
-
-                combined_results.append(
-                    combined_result
-                )
+            combined_results.append(combined_result)
 
         # -----------------------------------------------------
         # V12.6 Momentum
@@ -214,12 +259,12 @@ def evaluate_unified_observation_momentum(
         if not direction_results:
 
             results.append({
-                "Trading Symbol": identity[0],
-                "Option Type": identity[4],
+                **result_identity,
                 "Status": "NOT_EVALUATED",
                 "Reason": (
                     "No valid direction results"
                 ),
+                "Movement Quality": movement_quality,
                 "Live Order": False,
                 "Paper Trade": False,
             })
@@ -232,25 +277,58 @@ def evaluate_unified_observation_momentum(
             )
         )
 
-        if not combined_results:
+        # A rejected direction interval breaks the continuous
+        # sequence. Never calculate persistence by skipping it.
+        if momentum_sequence.get("Status") not in {
+            "PERSISTENT",
+            "NOT_PERSISTENT",
+        }:
 
             results.append({
-                "Trading Symbol": identity[0],
-                "Option Type": identity[4],
+                **result_identity,
                 "Status": "NOT_EVALUATED",
                 "Reason": (
-                    "No valid combined interpretations"
+                    "V12.6 sequence contains an invalid "
+                    "movement interval; persistence cannot "
+                    "be established across the gap."
                 ),
-                "Momentum Sequence": (
-                    momentum_sequence
-                ),
+                "Movement Quality": movement_quality,
+                "Momentum Sequence": momentum_sequence,
                 "Live Order": False,
                 "Paper Trade": False,
             })
 
             continue
 
-        latest_combined = combined_results[-1]
+        # combined_results preserves interval positions.
+        # Only the actual latest interval may supply confirmation.
+        latest_combined = (
+            combined_results[-1]
+            if combined_results
+            else None
+        )
+
+        if (
+            not isinstance(latest_combined, dict)
+            or latest_combined.get("Status") != "INTERPRETED"
+        ):
+
+            results.append({
+                **result_identity,
+                "Status": "NOT_EVALUATED",
+                "Reason": (
+                    "Latest observation interval has no valid "
+                    "combined interpretation; earlier evidence "
+                    "cannot be substituted."
+                ),
+                "Movement Quality": movement_quality,
+                "Momentum Sequence": momentum_sequence,
+                "Latest Combined Interpretation": latest_combined,
+                "Live Order": False,
+                "Paper Trade": False,
+            })
+
+            continue
 
         momentum_evidence = (
             evaluate_momentum_evidence(
@@ -266,11 +344,7 @@ def evaluate_unified_observation_momentum(
         )
 
         results.append({
-            "Trading Symbol": identity[0],
-            "Underlying": identity[1],
-            "Expiry": identity[2],
-            "Strike": identity[3],
-            "Option Type": identity[4],
+            **result_identity,
 
             "Observation Count": len(
                 observations
@@ -283,6 +357,8 @@ def evaluate_unified_observation_momentum(
             "Latest Combined Interpretation": (
                 latest_combined
             ),
+
+            "Movement Quality": movement_quality,
 
             "Momentum Evidence": (
                 momentum_evidence

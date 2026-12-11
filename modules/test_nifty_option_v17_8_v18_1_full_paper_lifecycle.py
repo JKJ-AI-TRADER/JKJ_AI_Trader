@@ -144,9 +144,9 @@ def build_v15_qualification():
         "Target 2": TARGET_2,
         "Target 3": TARGET_3,
 
-        "Risk Reward 1": 1.5,
-        "Risk Reward 2": 2.0,
-        "Risk Reward 3": 3.0,
+        "Risk Reward 1": 0.5,
+        "Risk Reward 2": 1.0,
+        "Risk Reward 3": 2.0,
 
         "Entry Qualification": "QUALIFIED",
         "Qualification Reason": "Controlled V17.8 -> V18.1 integration test",
@@ -174,9 +174,9 @@ def build_exit_qualification():
         "Target 2": TARGET_2,
         "Target 3": TARGET_3,
 
-        "Risk Reward 1": 1.5,
-        "Risk Reward 2": 2.0,
-        "Risk Reward 3": 3.0,
+        "Risk Reward 1": 0.5,
+        "Risk Reward 2": 1.0,
+        "Risk Reward 3": 2.0,
 
         # Exact V15.1 controlled paper-trade requirements
         "Entry Qualification": "ENTRY_QUALIFIED",
@@ -367,6 +367,7 @@ def main():
         v15_entry_mapping,
         exit_qualification,
     )
+
 
     assert handoff["Status"] == (
         "V17_8_7_PAPER_HANDOFF_COMPLETE"

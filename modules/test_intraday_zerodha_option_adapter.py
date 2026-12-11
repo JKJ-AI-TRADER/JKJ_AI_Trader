@@ -72,7 +72,7 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
         self.assertEqual(result["Underlying"], "SENSEX")
         self.assertEqual(result["Current Price"], 125.5)
 
-    def test_unsupported_underlying_is_rejected(self):
+    def test_finnifty_uses_nfo(self):
         result = adapt_zerodha_option_quote(
             make_quote("NFO", "FINNIFTY26NOV25000CE"),
             "FINNIFTY26NOV25000CE",
@@ -81,12 +81,8 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
         )
 
         self.assertIsInstance(result, dict)
-
-        # Current adapter does not yet define an explicit
-        # unsupported-underlying rejection contract.
-        # This test records the desired behavior without
-        # assuming a Status field that does not exist yet.
-        self.assertNotEqual(result.get("Underlying"), "FINNIFTY")
+        self.assertEqual(result["Underlying"], "FINNIFTY")
+        self.assertEqual(result["Current Price"], 125.5)
 
     def test_legacy_default_remains_nifty_nfo(self):
         result = adapt_zerodha_option_quote(

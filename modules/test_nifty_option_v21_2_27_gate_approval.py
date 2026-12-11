@@ -41,6 +41,8 @@ class GateApprovalTests(unittest.TestCase):
     def test_gate_approved_quantity_is_used_before_registration(self):
         candidates = {
             "Status": "AUTOMATIC_CANDIDATE_LIST_COMPLETE",
+            "Candidates Considered": 1,
+            "Rejected Candidates": [],
             "Candidates": [{
                 "Candidate": {"Trading Symbol": SYMBOL},
                 "Risk Contract": RISK,
@@ -81,7 +83,10 @@ class GateApprovalTests(unittest.TestCase):
                           return_value=True) as register:
 
             result = engine._prepare_automatic_paper_trade(
-                {}, {}, FakeKite()
+                {"Qualified Candidates": [{"Trading Symbol": SYMBOL}]},
+                {},
+                FakeKite(),
+                paper_trade_enabled=True,
             )
 
         self.assertEqual(
@@ -91,8 +96,10 @@ class GateApprovalTests(unittest.TestCase):
         self.assertEqual(result["Quantity"], 65)
         self.assertEqual(result["Sizing Result"]["Quantity"], 65)
         self.assertEqual(result["Net Profit Risk Gate"], approved_gate)
-        register.assert_called_once()
-        self.assertTrue(result["Trade ID Registered"])
+        self.assertTrue(result["Trade ID"])
+        register.assert_not_called()
+        self.assertFalse(result["Trade ID Registered"])
+        self.assertTrue(result["Trade ID Registration Pending"])
         self.assertFalse(result["Trade Executed"])
         self.assertFalse(result["Paper Trade Created"])
         self.assertFalse(result["Live Order"])

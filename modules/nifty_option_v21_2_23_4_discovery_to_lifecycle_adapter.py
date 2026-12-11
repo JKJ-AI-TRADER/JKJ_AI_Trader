@@ -136,7 +136,11 @@ def _validate_observation_integrity(
         return False, "Expected observation cycle count is invalid.", set()
     if completed_cycles != expected_cycles or not _valid_count(completed_cycles, 2):
         return False, "Completed observation cycle count does not match expectation.", set()
-    if len(history) != expected_cycles or observation_count != expected_cycles:
+    if (
+        len(history) != expected_cycles
+        or not _valid_count(observation_count, 2)
+        or observation_count != expected_cycles
+    ):
         return False, "Observation history length/count does not match expectation.", set()
     if not _valid_count(expected_observations, 1):
         return False, "Expected candidate observation count is invalid.", set()
@@ -288,6 +292,13 @@ def _validate_confirmation(
 
     if confirmed_symbols is None or rejected_symbols is None:
         return False, "Confirmation contains invalid or duplicate symbols.", set()
+
+    for candidate in confirmed:
+        if candidate.get("Underlying Confirmation") != "CONFIRMED":
+            return False, "Confirmed candidate lacks CONFIRMED underlying evidence.", set()
+        if candidate.get("Entry Evaluation") != "PENDING_EVIDENCE":
+            return False, "Confirmed candidate is not pending downstream evidence.", set()
+
     if confirmed_symbols & rejected_symbols:
         return False, "A candidate is both confirmed and rejected.", set()
     if confirmed_symbols | rejected_symbols != early_symbols:
@@ -514,6 +525,8 @@ def _synthetic_test() -> None:
         "Confirmed Candidates": [{
             "Trading Symbol": symbol,
             "Option Type": "CE",
+            "Underlying Confirmation": "CONFIRMED",
+            "Entry Evaluation": "PENDING_EVIDENCE",
         }],
         "Rejected Candidates": [],
         "Confirmed Candidate Count": 1,

@@ -50,6 +50,10 @@ from modules.nifty_option_v21_2_15_momentum_bridge import (
     evaluate_unified_observation_momentum,
 )
 
+from modules.nifty_option_v21_2_22_b2_momentum_adapter import (
+    build_unified_observation_from_detailed_evidence,
+)
+
 from modules.nifty_option_v21_2_22_b1_to_v21_2_16_adapter import (
     build_selected_qualification_result,
 )
@@ -205,6 +209,61 @@ def main():
     )
 
     # ---------------------------------------------------------
+    # B v2 → B.1 RANKING DIAGNOSTIC
+    # ---------------------------------------------------------
+
+    b2_candidates = b2_result.get("Candidates", [])
+
+    if isinstance(b2_candidates, list):
+        diagnostic_candidates = [
+            candidate
+            for candidate in b2_candidates
+            if isinstance(candidate, dict)
+            and candidate.get("Category") in {
+                "CURRENT_DEVELOPING",
+                "RECENT_DEVELOPING",
+                "RECOVERY",
+            }
+        ]
+
+        diagnostic_candidates.sort(
+            key=lambda item: float(
+                item.get("Ranking Score", 0.0) or 0.0
+            ),
+            reverse=True,
+        )
+
+        print()
+        print("=" * 140)
+        print("B v2 → B.1 RANKING DIAGNOSTIC")
+        print("=" * 140)
+
+        print(
+            "Rank | Symbol | Category | Ranking | Recent % | "
+            "Velocity | Accel | Session % | MQ Status | MQ Dev | Age"
+        )
+
+        for rank, candidate in enumerate(
+            diagnostic_candidates[:20],
+            start=1,
+        ):
+            print(
+                f"{rank:>4} | "
+                f"{candidate.get('Trading Symbol', ''):<24} | "
+                f"{candidate.get('Category', ''):<18} | "
+                f"{float(candidate.get('Ranking Score', 0.0) or 0.0):>7.2f} | "
+                f"{float(candidate.get('Recent Movement %', 0.0) or 0.0):>8.3f} | "
+                f"{float(candidate.get('Velocity %/sec', 0.0) or 0.0):>8.4f} | "
+                f"{float(candidate.get('Acceleration %/sec2', 0.0) or 0.0):>7.4f} | "
+                f"{float(candidate.get('Movement Since 9:15 %', 0.0) or 0.0):>9.2f} | "
+                f"{candidate.get('Movement Quality Status', ''):<18} | "
+                f"{str(candidate.get('Movement Quality Developing Move', '')):<5} | "
+                f"{float(candidate.get('Observations Since Evidence', 0.0) or 0.0):>3.0f}"
+            )
+
+        print("=" * 140)
+
+    # ---------------------------------------------------------
     # B.1
     # ---------------------------------------------------------
 
@@ -335,47 +394,20 @@ def main():
     # ---------------------------------------------------------
     # Build V21.2.15 unified observation
     # ---------------------------------------------------------
+    #
+    # Use the production B.2 momentum adapter so the real-market
+    # test exercises the same validation/normalisation path as the
+    # production pipeline. Do not manually reconstruct the
+    # Observations By Contract payload here.
+    #
 
-    observations_by_contract = {}
-
-    for symbol, history in detailed_result.get(
-        "Observations",
-        {},
-    ).items():
-
-        if not history:
-            continue
-
-        first = history[0]
-
-        identity = (
-            first.get("Trading Symbol"),
-            first.get("Underlying"),
-            first.get("Expiry"),
-            first.get("Strike"),
-            first.get("Option Type"),
+    unified_observation = (
+        build_unified_observation_from_detailed_evidence(
+            detailed_evidence=detailed_result,
+            selection_result=selection_result,
+            selected_qualification=selected_qualification_result,
         )
-
-        observations_by_contract[
-            identity
-        ] = history
-
-    unified_observation = {
-        "Status": "UNIFIED_OBSERVATION_COMPLETE",
-        "Observation Count": detailed_result.get(
-            "Observation Count"
-        ),
-        "Movement Intervals": (
-            detailed_result.get(
-                "Observation Count",
-                0,
-            ) - 1
-        ),
-        "Observations By Contract":
-            observations_by_contract,
-        "Live Order": False,
-        "Paper Trade": False,
-    }
+    )
 
     print()
     print(
@@ -385,7 +417,7 @@ def main():
 
     print(
         "Unified Contract Count:",
-        len(observations_by_contract),
+        len(unified_observation.get("Observations By Contract", {})),
     )
 
     # ---------------------------------------------------------

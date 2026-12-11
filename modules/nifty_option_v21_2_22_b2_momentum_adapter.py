@@ -291,6 +291,14 @@ def _validate_history(symbol: str, history: Any):
 
         copied_record = dict(source_record)
         copied_record["Last Price"] = float(price)
+
+        # V21.2.15 reuses the legacy V12.4 movement analyzer,
+        # which expects the underlying spot under the historical
+        # field name "NIFTY Spot Price".  Preserve the real
+        # underlying spot value from B.2 without changing the
+        # canonical B.2 field "Underlying Spot Price".
+        copied_record["NIFTY Spot Price"] = float(spot_price)
+
         copied_history.append(copied_record)
 
     return {

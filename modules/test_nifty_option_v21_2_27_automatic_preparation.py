@@ -12,8 +12,13 @@ class V21227PreparationSafetyTests(unittest.TestCase):
     def test_paper_trade_disabled_blocks_preparation(self):
         with patch.object(engine, "PAPER_TRADE", False):
             with patch.object(engine, "register_trade_id") as register:
-                result = engine._prepare_automatic_paper_trade({}, {}, NoAccessKite())
-        self.assertEqual(result["Status"], "AUTOMATIC_PAPER_PREPARATION_BLOCKED_MODULE_PAPER_TRADE_FLAG")
+                result = engine._prepare_automatic_paper_trade(
+                    {}, {}, NoAccessKite(), paper_trade_enabled=False
+                )
+        self.assertEqual(
+            result["Status"],
+            "AUTOMATIC_PAPER_PREPARATION_NOT_AUTHORIZED",
+        )
         register.assert_not_called()
         self.assertFalse(result["Trade Executed"])
         self.assertFalse(result["Paper Trade Created"])

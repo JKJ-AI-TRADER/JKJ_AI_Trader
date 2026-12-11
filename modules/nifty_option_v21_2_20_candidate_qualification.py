@@ -100,15 +100,17 @@ LIFECYCLE_QUALIFICATION = {
 
 
 def _safe_float(value: Any) -> float | None:
-    """Convert a value to float without raising an exception."""
+    """Convert only finite, non-boolean numeric values."""
 
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
 
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        numeric_value = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+
+    return numeric_value if math.isfinite(numeric_value) else None
 
 
 IDENTITY_FIELDS = (
@@ -227,6 +229,9 @@ def qualify_candidate(
         acceleration = _safe_float(
             latest.get("Latest Acceleration %/sec2")
         )
+        session_movement = _safe_float(
+            latest.get("Movement Since 9:15 %")
+        )
 
         if not (
             recent_movement is not None
@@ -259,6 +264,9 @@ def qualify_candidate(
         "Recent Movement %": _safe_float(
             latest.get("Recent Movement %")
         ),
+        "Movement Since 9:15 %": _safe_float(
+            latest.get("Movement Since 9:15 %")
+        ),
         "Latest Velocity %/sec": _safe_float(
             latest.get("Latest Velocity %/sec")
         ),
@@ -273,6 +281,31 @@ def qualify_candidate(
         ),
         "Observation Count": latest.get(
             "Observation Count"
+        ),
+
+        # V21.2 Movement Quality evidence
+        # This is diagnostic/selection evidence only.
+        # It does not override lifecycle qualification.
+        "Movement Quality": latest.get(
+            "Movement Quality"
+        ),
+        "Movement Quality Status": latest.get(
+            "Movement Quality Status"
+        ),
+        "Movement Quality Developing Move": latest.get(
+            "Movement Quality Developing Move"
+        ),
+        "Movement Quality Potential Reversal": latest.get(
+            "Movement Quality Potential Reversal"
+        ),
+        "Movement Quality Latest Change %": _safe_float(
+            latest.get("Movement Quality Latest Change %")
+        ),
+        "Movement Quality Previous Change %": _safe_float(
+            latest.get("Movement Quality Previous Change %")
+        ),
+        "Movement Quality Pullback Ratio": _safe_float(
+            latest.get("Movement Quality Pullback Ratio")
         ),
 
         # Lifecycle evidence
@@ -394,6 +427,10 @@ def print_qualification_summary(
             f"{item.get('Recent Movement %')}"
         )
         print(
+            f"Movement Since 9:15: "
+            f"{item.get('Movement Since 9:15 %')}"
+        )
+        print(
             f"Velocity: "
             f"{item.get('Latest Velocity %/sec')}"
         )
@@ -404,6 +441,14 @@ def print_qualification_summary(
         print(
             f"Movement State: "
             f"{item.get('Movement State')}"
+        )
+        print(
+            f"Peak Movement: "
+            f"{item.get('Peak Movement %')}"
+        )
+        print(
+            f"Giveback From Peak: "
+            f"{item.get('Giveback From Peak %')}"
         )
         print(
             f"Reason: "

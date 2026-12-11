@@ -84,6 +84,67 @@ class BaselineCaptureOfflineTests(unittest.TestCase):
         }
         return kite
 
+
+    def test_default_universe_uses_15_strikes_each_side(self):
+        """Production default must select 31 strikes / 62 contracts."""
+        from datetime import date, timedelta
+
+        from modules.nifty_option_v21_2_18_baseline import (
+            _build_option_universe,
+        )
+
+        future_expiry = date.today() + timedelta(days=7)
+
+        instruments = []
+
+        # 31 strikes = ATM + 15 strikes on each side.
+        # Both CE and PE are required.
+        for strike in range(24000, 27001, 100):
+            call = fake_instrument(
+                name="NIFTY",
+                tradingsymbol=f"NIFTY{strike}CE",
+                strike=float(strike),
+                expiry=future_expiry,
+            )
+            call["instrument_type"] = "CE"
+            call["exchange"] = "NFO"
+            instruments.append(call)
+
+            put = fake_instrument(
+                name="NIFTY",
+                tradingsymbol=f"NIFTY{strike}PE",
+                strike=float(strike),
+                expiry=future_expiry,
+            )
+            put["instrument_type"] = "PE"
+            put["exchange"] = "NFO"
+            instruments.append(put)
+
+        expiry, universe = _build_option_universe(
+            instruments,
+            nifty_spot=25500.0,
+        )
+
+        strikes = {float(item["strike"]) for item in universe}
+
+        calls = [
+            item for item in universe
+            if item.get("instrument_type") == "CE"
+        ]
+
+        puts = [
+            item for item in universe
+            if item.get("instrument_type") == "PE"
+        ]
+
+        self.assertEqual(expiry, future_expiry)
+        self.assertEqual(len(strikes), 31)
+        self.assertEqual(len(calls), 31)
+        self.assertEqual(len(puts), 31)
+        self.assertEqual(len(universe), 62)
+        self.assertEqual(min(strikes), 24000.0)
+        self.assertEqual(max(strikes), 27000.0)
+
     def test_capture_before_915_skips_api(self):
         kite = self.make_kite()
         too_early = datetime(2026, 10, 9, 9, 14, 59, tzinfo=IST)

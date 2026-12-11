@@ -13,7 +13,7 @@ from modules.intraday_option_entry_bridge import (
     evaluate_option_trade_cost_scenarios,
 )
 
-DEFAULT_CAPITAL_ALLOCATION = 25000.0
+from modules.nifty_option_capital_policy import DEFAULT_CAPITAL_ALLOCATION
 DEFAULT_MAX_NET_LOSS = 1000.0
 DEFAULT_MINIMUM_NET_PROFIT = 0.0
 DEFAULT_MINIMUM_RISK_REWARD = 1.5

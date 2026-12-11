@@ -70,6 +70,12 @@ from modules.jkj_multi_index_config import (
     spot_key,
 )
 
+from modules.nifty_option_v21_2_23_multi_expiry_discovery import (
+    _get_near_term_expiries,
+    _build_multi_expiry_universe,
+    DEFAULT_EXPIRIES as NIFTY_DISCOVERY_EXPIRIES,
+)
+
 LIVE_ORDER = False
 PAPER_TRADE = False
 
@@ -87,6 +93,13 @@ def _timestamp() -> str:
     )
 
 
+
+
+def _summarize_universe_by_underlying(index_metadata):
+    return {
+        underlying: metadata.get("Universe Count", 0)
+        for underlying, metadata in index_metadata.items()
+    }
 
 
 def _get_index_spot(kite, underlying: str):
@@ -338,14 +351,42 @@ def _build_multi_index_universe(
             }
             continue
 
-        expiry, universe = (
-            _build_index_universe(
+        if underlying == "NIFTY":
+            # NIFTY uses the validated V21.2.23 multi-expiry selector.
+            # Other indices retain their existing single-expiry path.
+            expiries = _get_near_term_expiries(
+                instruments,
+                expiry_count=NIFTY_DISCOVERY_EXPIRIES,
+            )
+
+            universe = _build_multi_expiry_universe(
                 instruments,
                 spot,
-                underlying,
-                strikes_each_side,
+                expiries,
+                strikes_each_side=strikes_each_side,
             )
-        )
+
+            # Normalize the V21.2.23 contract identity for V21.2.19.
+            for contract in universe:
+                contract["Underlying"] = "NIFTY"
+                contract["Exchange"] = "NFO"
+
+            expiry = expiries[0] if expiries else None
+            selected_expiries = [
+                str(value) for value in expiries
+            ]
+        else:
+            expiry, universe = (
+                _build_index_universe(
+                    instruments,
+                    spot,
+                    underlying,
+                    strikes_each_side,
+                )
+            )
+            selected_expiries = (
+                [str(expiry)] if expiry is not None else []
+            )
 
         print(
             f"{underlying} Spot: "
@@ -371,6 +412,8 @@ def _build_multi_index_universe(
             "Exchange": exchange,
             "Spot": spot,
             "Expiry": expiry,
+            "Expiries": selected_expiries,
+            "Expiry Count": len(selected_expiries),
             "Universe Count": len(universe),
         }
 
@@ -892,7 +935,8 @@ def run_persistent_observer(
         return {
             "Status": "INITIAL_QUOTE_EMPTY",
             "NIFTY Spot": nifty_spot,
-            "Expiry": expiry,
+            "Expiry": nifty_expiry,
+            "Expiries": nifty_metadata.get("Expiries", []),
             "Live Order": LIVE_ORDER,
             "Paper Trade": PAPER_TRADE,
         }
@@ -1189,16 +1233,9 @@ def run_persistent_observer(
         "SENSEX Expiry": sensex_expiry,
         "Index Metadata": index_metadata,
         "Universe Count": len(universe),
-        "Universe By Underlying": {
-            "NIFTY": nifty_metadata.get(
-                "Universe Count",
-                0,
-            ),
-            "SENSEX": sensex_metadata.get(
-                "Universe Count",
-                0,
-            ),
-        },
+        "Universe By Underlying": (
+            _summarize_universe_by_underlying(index_metadata)
+        ),
         "Observation Count": max_observations,
         "Interval Seconds": interval_seconds,
         "Store Summary": store_summary,

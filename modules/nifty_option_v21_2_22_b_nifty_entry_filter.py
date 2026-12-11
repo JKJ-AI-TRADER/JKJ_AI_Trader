@@ -132,12 +132,21 @@ def filter_nifty_entry_candidates(
         underlying = identity[1]
         exchange = identity[2]
 
-        if not is_supported_underlying(underlying):
+        if underlying != "NIFTY":
             excluded.append({
                 "Trading Symbol": symbol,
                 "Underlying": underlying,
                 "Exchange": exchange,
-                "Reason": "Unsupported underlying index.",
+                "Reason": "NIFTY-only entry filter excludes other indexes.",
+            })
+            continue
+
+        if exchange != "NFO":
+            excluded.append({
+                "Trading Symbol": symbol,
+                "Underlying": underlying,
+                "Exchange": exchange,
+                "Reason": "NIFTY options must use NFO exchange.",
             })
             continue
 

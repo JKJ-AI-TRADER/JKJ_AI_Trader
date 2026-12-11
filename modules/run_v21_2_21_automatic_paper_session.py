@@ -15,6 +15,7 @@ Session rules:
 """
 
 from datetime import datetime, time
+from zoneinfo import ZoneInfo
 import time as sleep_time
 
 from modules.nifty_option_v21_2_21_automated_engine import (
@@ -27,10 +28,24 @@ from modules.nifty_option_v21_2_18_5_3_intraday_observation_store import (
     create_intraday_observation_store,
 )
 
+from modules.nifty_option_v21_2_24_progressive_candidate_watch import (
+    create_progressive_watch_store,
+)
+
 from modules.paper_trade_journal import (
     PaperTradeJournalError,
     get_trade_snapshot,
     recover_open_trades,
+)
+
+from modules.intraday_zerodha_session_manager import get_kite_session
+
+from modules.intraday_option_position_observation_bridge import (
+    PositionObservationHistory,
+)
+
+from modules.intraday_option_paper_position_monitor_adapter import (
+    monitor_existing_paper_position,
 )
 
 
@@ -38,13 +53,15 @@ MARKET_OPEN = time(9, 15)
 NEW_ENTRY_CUTOFF = time(14, 30)
 MARKET_CLOSE = time(15, 30)
 
+IST = ZoneInfo("Asia/Kolkata")
+
 SCAN_INTERVAL_SECONDS = 15
 MAX_OBSERVATIONS = 4
 STRIKES_EACH_SIDE = 10
 
 
 def current_time() -> time:
-    return datetime.now().time()
+    return datetime.now(IST).time()
 
 
 def wait_for_market_open() -> bool:
@@ -56,15 +73,15 @@ def wait_for_market_open() -> bool:
             return True
 
         remaining = (
-            datetime.combine(datetime.today(), MARKET_OPEN)
-            - datetime.combine(datetime.today(), now)
+            datetime.combine(datetime.now(IST).date(), MARKET_OPEN, tzinfo=IST)
+            - datetime.combine(datetime.now(IST).date(), now, tzinfo=IST)
         ).total_seconds()
 
         wait_seconds = max(1, min(remaining, 30))
 
         print(
             f"Waiting for market open — current time "
-            f"{datetime.now().strftime('%H:%M:%S')} IST"
+            f"{datetime.now(IST).strftime('%H:%M:%S')} IST"
         )
 
         try:
@@ -187,6 +204,7 @@ def run_automatic_paper_session() -> None:
     observation_store = create_intraday_observation_store()
     lifecycle_store = {}
     recovery_journey_store = {}
+    progressive_watch_store = create_progressive_watch_store()
 
     print()
     print("=" * 75)
@@ -224,6 +242,11 @@ def run_automatic_paper_session() -> None:
     active_trade_id = None
     open_trade = False
     completed_trades = 0
+
+    # Reuse one verified Kite session and maintain independent
+    # position-observation history for this runner session.
+    kite = None
+    position_observation_history = PositionObservationHistory()
 
     # Recover the authoritative persistent paper-trade state.
     # If one OPEN trade exists, this session resumes monitoring it.
@@ -283,17 +306,118 @@ def run_automatic_paper_session() -> None:
         if open_trade:
             print()
             print(
-                f"OPEN PAPER TRADE — checking journal state "
-                f"({datetime.now().strftime('%H:%M:%S')} IST)"
+                f"OPEN PAPER TRADE — monitoring "
+                f"({datetime.now(IST).strftime('%H:%M:%S')} IST)"
             )
 
+            # Always start with the authoritative journal snapshot.
             trade_status, trade = check_active_trade(active_trade_id)
 
-            if trade_status == "OPEN":
+            if trade_status == "CLOSED":
+                print("Paper trade is already CLOSED in the journal.")
                 print("Trade ID:", active_trade_id)
-                print("Status: OPEN")
-                print("Current Quantity:", trade.get("Current Quantity"))
-                print("No new entry will be opened.")
+                print("Exit Time:", trade.get("Exit Time"))
+                print("Exit Reason:", trade.get("Exit Reason"))
+
+                active_trade_id = None
+                open_trade = False
+                continue
+
+            if trade_status != "OPEN":
+                print("AUTOMATIC SESSION STOPPED FOR SAFETY.")
+                print("Could not verify the OPEN trade.")
+                break
+
+            # Authenticate only when an OPEN position actually needs
+            # monitoring. Cache the verified session for this runner.
+            if kite is None:
+                try:
+                    session_result = get_kite_session()
+                except Exception as exc:
+                    print("SAFETY STOP — Zerodha session error:", repr(exc))
+                    break
+
+                if (
+                    not isinstance(session_result, dict)
+                    or session_result.get("Status") not in {
+                        "SESSION_REUSED",
+                        "AUTHENTICATED_AND_VERIFIED",
+                    }
+                    or session_result.get("Kite") is None
+                ):
+                    print("SAFETY STOP — Zerodha session was not verified.")
+                    print(
+                        "Session result:",
+                        session_result.get("Status")
+                        if isinstance(session_result, dict)
+                        else "INVALID RESULT",
+                    )
+                    break
+
+                kite = session_result["Kite"]
+                print("Verified Zerodha session established for monitoring.")
+
+            monitor_time = datetime.now(IST)
+
+            monitor_result = monitor_existing_paper_position(
+                kite=kite,
+                paper_trade=trade,
+                current_time=monitor_time,
+                observation_history=position_observation_history,
+            )
+
+            if not isinstance(monitor_result, dict):
+                print("SAFETY STOP — monitor returned an invalid result.")
+                break
+
+            monitor_status = monitor_result.get("Status")
+            print("Monitor Status:", monitor_status)
+
+            # These conditions are temporary. Keep the trade OPEN and
+            # retry on the next cycle without allowing a new entry.
+            retryable_statuses = {
+                "INSUFFICIENT_HISTORY",
+                "MONITOR_BLOCKED_STALE_QUOTE",
+                "MONITOR_BLOCKED_MARKET_DATA",
+            }
+
+            if monitor_status in retryable_statuses:
+                print("Monitoring will retry. Existing position remains OPEN.")
+                try:
+                    sleep_time.sleep(SCAN_INTERVAL_SECONDS)
+                except KeyboardInterrupt:
+                    print()
+                    print("Manual stop requested.")
+                    break
+                continue
+
+            if monitor_status != "PAPER_POSITION_MONITORED":
+                print("SAFETY STOP — position monitoring did not complete.")
+                print("Reason:", monitor_result.get("Reason"))
+                print("No new paper trade will be opened.")
+                break
+
+            exit_result = monitor_result.get("Exit Result")
+
+            if (
+                not isinstance(exit_result, dict)
+                or exit_result.get("Status") not in {"HOLD", "RECORDED"}
+            ):
+                print("SAFETY STOP — exit result is not verified.")
+                break
+
+            print("V10 Decision:", monitor_result.get("Decision"))
+            print("Exit Processing:", exit_result.get("Status"))
+            print("Observed Price:", monitor_result.get("Current Price"))
+
+            # Re-read the journal after every successful monitoring cycle.
+            # The journal, not the monitor response, is authoritative.
+            trade_status, updated_trade = check_active_trade(active_trade_id)
+
+            if trade_status == "OPEN":
+                print("Journal confirms position remains OPEN.")
+                print("Trade ID:", active_trade_id)
+                print("Remaining Quantity:", updated_trade.get("Current Quantity"))
 
                 try:
                     sleep_time.sleep(SCAN_INTERVAL_SECONDS)
@@ -307,27 +431,20 @@ def run_automatic_paper_session() -> None:
             if trade_status == "CLOSED":
                 print()
                 print("=" * 75)
-                print("PAPER TRADE CLOSED")
+                print("PAPER TRADE CLOSED — JOURNAL VERIFIED")
                 print("=" * 75)
                 print("Trade ID:", active_trade_id)
-                print("Exit Time:", trade.get("Exit Time"))
-                print("Exit Reason:", trade.get("Exit Reason"))
-                print("Final Quantity:", trade.get("Current Quantity"))
+                print("Exit Time:", updated_trade.get("Exit Time"))
+                print("Exit Reason:", updated_trade.get("Exit Reason"))
+                print("Final Quantity:", updated_trade.get("Current Quantity"))
                 print("Trade sequence completed:", completed_trades)
-                print("Controller will resume candidate scanning.")
                 print()
 
                 active_trade_id = None
                 open_trade = False
-
-                # Do not sleep here. The next loop can immediately
-                # evaluate the next candidate.
                 continue
 
-            # Any journal error or inconsistent state is fail-closed.
-            print()
-            print("AUTOMATIC SESSION STOPPED FOR SAFETY.")
-            print("The active paper-trade state could not be verified.")
+            print("SAFETY STOP — post-monitor journal verification failed.")
             print("No additional paper trade will be opened.")
             break
 
@@ -337,13 +454,14 @@ def run_automatic_paper_session() -> None:
         print("-" * 75)
         print(
             f"AUTOMATIC ENTRY CYCLE {cycle} — "
-            f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} IST"
+            f"{datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S')} IST"
         )
         print("-" * 75)
 
         if not new_entries_allowed():
-            print("New entries are closed for today.")
-            break
+            print("New entries are closed for today. Monitoring continues until market close.")
+            time.sleep(SCAN_INTERVAL_SECONDS)
+            continue
 
         try:
             result = run_v21_2_21_automated_engine(
@@ -358,6 +476,7 @@ def run_automatic_paper_session() -> None:
                 observation_store=observation_store,
                 lifecycle_store=lifecycle_store,
                 recovery_journey_store=recovery_journey_store,
+                progressive_watch_store=progressive_watch_store,
             )
 
         except KeyboardInterrupt:

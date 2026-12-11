@@ -21,6 +21,7 @@ from datetime import datetime
 import math
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, List
+from modules.nifty_option_v21_2_18_baseline_store import load_today_baseline
 import time
 
 
@@ -228,6 +229,28 @@ def observe_selected_candidates(
             issues=["Invalid or duplicate candidate symbols."],
         )
 
+    invalid_identity = [
+        candidate["Trading Symbol"]
+        for candidate in candidates
+        if (
+            candidate.get("Underlying") != "NIFTY"
+            or candidate.get("Exchange") != "NFO"
+            or isinstance(candidate.get("Instrument Token"), bool)
+            or not isinstance(candidate.get("Instrument Token"), int)
+            or candidate.get("Instrument Token") <= 0
+        )
+    ]
+
+    if invalid_identity:
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_REJECTED",
+            "Selected candidates contain invalid broker contract identity.",
+            issues=[
+                "Invalid NIFTY/NFO contract identity for: "
+                + ", ".join(invalid_identity)
+            ],
+        )
+
     print()
     print("=" * 70)
     print("V21.2.23.2 EARLY ENTRY OBSERVATION")
@@ -239,6 +262,78 @@ def observe_selected_candidates(
     print("Premium level is REVIEW ONLY — NOT a BUY threshold.")
     print("Live Order: False")
     print("Paper Trade: False")
+
+    # Genuine 09:15 option baseline.
+    # IMPORTANT:
+    # Never substitute the first V21.2.23.2 observation as the 09:15 baseline.
+    try:
+        baseline_payload = load_today_baseline()
+    except Exception as exc:
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "Genuine 09:15 option baseline could not be loaded.",
+            issues=[
+                f"09:15 baseline load failed: "
+                f"{type(exc).__name__}: {exc}"
+            ],
+            coverage={symbol: 0 for symbol in symbols},
+        )
+
+    if not isinstance(baseline_payload, dict):
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "Genuine 09:15 option baseline is unavailable.",
+            issues=["Baseline payload is invalid."],
+            coverage={symbol: 0 for symbol in symbols},
+        )
+
+    baseline_records = baseline_payload.get("Baseline")
+
+    if not isinstance(baseline_records, list):
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "Genuine 09:15 option baseline records are unavailable.",
+            issues=["Baseline records are missing or invalid."],
+            coverage={symbol: 0 for symbol in symbols},
+        )
+
+    baseline_by_symbol: Dict[str, float] = {}
+
+    for record in baseline_records:
+        if not isinstance(record, dict):
+            continue
+
+        symbol = record.get("Trading Symbol")
+        baseline_price = record.get("9:15 Price")
+
+        if (
+            isinstance(symbol, str)
+            and symbol.strip()
+            and _is_valid_positive_number(baseline_price)
+        ):
+            baseline_by_symbol[symbol] = float(baseline_price)
+
+    missing_baselines = [
+        symbol
+        for symbol in symbols
+        if symbol not in baseline_by_symbol
+    ]
+
+    if missing_baselines:
+        return integrity_result(
+            "EARLY_ENTRY_OBSERVATION_INCOMPLETE",
+            "One or more selected candidates have no genuine 09:15 baseline.",
+            issues=[
+                "Missing genuine 09:15 baseline for: "
+                + ", ".join(missing_baselines)
+            ],
+            coverage={symbol: 0 for symbol in symbols},
+        )
+
+    print(
+        f"Genuine 09:15 option baselines loaded: "
+        f"{len(baseline_by_symbol)}/{len(symbols)} selected candidates"
+    )
 
     issues = []
     observation_history: List[List[Dict[str, Any]]] = []
@@ -354,10 +449,18 @@ def observe_selected_candidates(
 
                 cycle_results.append({
                     "Trading Symbol": symbol,
+                    "Underlying": candidate["Underlying"],
+                    "Exchange": candidate["Exchange"],
+                    "Instrument Token": candidate["Instrument Token"],
                     "Option Type": candidate.get("Option Type"),
                     "Expiry": candidate.get("Expiry"),
                     "Strike": candidate.get("Strike"),
                     "Latest Price": price,
+                    "9:15 Price": baseline_by_symbol[symbol],
+                    "Movement Since 9:15 %": _movement(
+                        baseline_by_symbol[symbol],
+                        price,
+                    ),
                     "Movement %": move,
                     "Acceleration": acceleration,
                     "NIFTY Spot": nifty_spot,
@@ -473,6 +576,24 @@ def observe_selected_candidates(
             coverage=coverage,
             issues=issues,
         )
+
+    print()
+    print("=" * 70)
+    print("V21.2.23.2 CANDIDATE OBSERVATION EVIDENCE")
+    print("=" * 70)
+
+    for cycle_index, cycle in enumerate(observation_history, start=1):
+        print(f"Observation {cycle_index}:")
+        for record in cycle:
+            print(
+                f"  {record.get('Trading Symbol')} | "
+                f"Price={record.get('Latest Price')} | "
+                f"09:15={record.get('9:15 Price')} | "
+                f"SessionMove={record.get('Movement Since 9:15 %')} | "
+                f"Movement={record.get('Movement %')} | "
+                f"Acceleration={record.get('Acceleration')} | "
+                f"Underlying={record.get('NIFTY Session Movement %')}"
+            )
 
     final = observation_history[-1]
     early_candidates = []

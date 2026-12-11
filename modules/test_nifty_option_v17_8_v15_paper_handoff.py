@@ -11,6 +11,7 @@ from pathlib import Path
 from modules.nifty_option_v17_8_v15_paper_handoff import (
     handoff_to_v15_paper_trade,
 )
+from modules.paper_trade_id_registry import register_trade_id
 
 # Isolate both the trade-ID registry and paper-trade journal.
 _test_registry_dir = tempfile.TemporaryDirectory()
@@ -138,8 +139,12 @@ assert "V15.1" in result["Reason"]
 
 
 # 5. Valid V14.5 → V15.3 → V11 paper handoff
+# Reserve the Trade ID first, matching the automated engine path.
+mapped_entry = valid_mapped_entry()
+assert register_trade_id(mapped_entry["Trade ID"]) is True
+
 result = handoff_to_v15_paper_trade(
-    valid_mapped_entry(),
+    mapped_entry,
     valid_v14_5_exit_qualification(),
     entry_time="2026-09-21 10:00:00",
 )

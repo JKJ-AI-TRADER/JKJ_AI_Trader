@@ -78,7 +78,7 @@ def make_fixture():
         )
 
         momentum_results.append({
-            "Trading Symbol": symbol,
+            **identity,
             "Status": "MOMENTUM_EVALUATED",
             "Momentum Sequence": {
                 "Persistence Status": persistence,
@@ -258,6 +258,29 @@ class EvidenceReconciliationOfflineTests(unittest.TestCase):
             result["Candidates"][0]["Reconciliation"],
             "INSUFFICIENT_EVIDENCE",
         )
+
+    def test_rejects_v12_6_momentum_identity_mismatch(self):
+        for field, value in (
+            ("Instrument Token", 999999),
+            ("Exchange", "BFO"),
+        ):
+            with self.subTest(field=field):
+                fixture = copy.deepcopy(self.fixture)
+                fixture["momentum"]["Results"][0][field] = value
+
+                result = reconcile_candidates(
+                    fixture["qualification"],
+                    fixture["detailed"],
+                    fixture["momentum"],
+                )
+
+                self.assertEqual(
+                    result["Candidates"][0]["Reconciliation"],
+                    "INSUFFICIENT_EVIDENCE",
+                )
+                self.assertIs(result["Live Order"], False)
+                self.assertIs(result["Paper Trade"], False)
+
 
     def test_rejects_missing_b2_exchange(self):
         del self.fixture["detailed"]["Observations"][

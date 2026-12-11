@@ -79,6 +79,10 @@ def _build_multi_expiry_universe(
             for item in instruments
             if (
                 item.get("name") == "NIFTY"
+                and item.get("exchange") == "NFO"
+                and isinstance(item.get("instrument_token"), int)
+                and not isinstance(item.get("instrument_token"), bool)
+                and item.get("instrument_token") > 0
                 and item.get("expiry") == expiry
                 and item.get("instrument_type") in ("CE", "PE")
                 and item.get("strike") is not None
@@ -114,7 +118,8 @@ def _build_multi_expiry_universe(
                 universe.append(
                     {
                         "tradingsymbol": item["tradingsymbol"],
-                        "instrument_token": item.get("instrument_token"),
+                        "instrument_token": item["instrument_token"],
+                        "exchange": item["exchange"],
                         "expiry": item.get("expiry"),
                         "strike": float(item["strike"]),
                         "instrument_type": item.get("instrument_type"),
@@ -136,9 +141,12 @@ def _ltp_batch(
     batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> Dict[str, float]:
     symbols = [
-        f"NFO:{item['tradingsymbol']}"
+        f"{item.get('exchange') or 'NFO'}:{item['tradingsymbol']}"
         for item in universe
-        if item.get("tradingsymbol")
+        if (
+            item.get("tradingsymbol")
+            and (item.get("exchange") or "NFO") in {"NFO", "BFO"}
+        )
     ]
 
     result = {}
@@ -176,7 +184,12 @@ def _build_observation(
 
     for item in universe:
         symbol = item["tradingsymbol"]
-        quote_key = f"NFO:{symbol}"
+        exchange = item.get("exchange") or "NFO"
+
+        if exchange not in {"NFO", "BFO"}:
+            continue
+
+        quote_key = f"{exchange}:{symbol}"
 
         current_price = prices.get(quote_key)
 
@@ -196,6 +209,9 @@ def _build_observation(
         results.append(
             {
                 "Trading Symbol": symbol,
+                "Underlying": item["name"],
+                "Exchange": item["exchange"],
+                "Instrument Token": item["instrument_token"],
                 "Expiry": str(item["expiry"]),
                 "Strike": item["strike"],
                 "Option Type": item["instrument_type"],

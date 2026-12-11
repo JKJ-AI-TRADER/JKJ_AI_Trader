@@ -14,6 +14,10 @@ from modules.jkj_multi_index_config import (
     is_supported_underlying,
 )
 
+from modules.nifty_option_contract_identity import (
+    normalise_contract_identity,
+)
+
 
 def _positive_finite_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -21,44 +25,12 @@ def _positive_finite_number(value: Any) -> bool:
     return math.isfinite(float(value)) and float(value) > 0
 
 
-def _identity(record: Dict[str, Any]) -> Optional[Tuple[str, str, str, float, str]]:
-    """Build an exact option-contract identity; reject incomplete/invalid fields."""
-    if not isinstance(record, dict):
+def _identity(record: Dict[str, Any]) -> Optional[Tuple[str, str, str, int, str, float, str]]:
+    """Return the shared, validated seven-field contract identity."""
+    identity, error = normalise_contract_identity(record)
+    if error is not None:
         return None
-
-    symbol = record.get("Trading Symbol")
-    underlying = record.get("Underlying")
-    expiry = record.get("Expiry")
-    strike = record.get("Strike")
-    option_type = record.get("Option Type")
-
-    if not all(isinstance(value, str) and value.strip()
-               for value in (symbol, underlying, option_type)):
-        return None
-
-    if isinstance(expiry, datetime):
-        expiry_key = expiry.date().isoformat()
-    elif isinstance(expiry, date):
-        expiry_key = expiry.isoformat()
-    elif isinstance(expiry, str) and expiry.strip():
-        expiry_key = expiry.strip()
-    else:
-        return None
-
-    if not _positive_finite_number(strike):
-        return None
-
-    option_type = option_type.strip().upper()
-    if option_type not in ("CE", "PE"):
-        return None
-
-    return (
-        symbol.strip(),
-        underlying.strip().upper(),
-        expiry_key,
-        float(strike),
-        option_type,
-    )
+    return identity
 
 
 def _valid_risk_contract(record: Dict[str, Any]) -> bool:
@@ -238,7 +210,7 @@ def select_automatic_paper_candidate(
 
 
 # Initial paper-trading allocation; callers may supply a different amount.
-DEFAULT_CAPITAL_ALLOCATION = 25000.0
+from modules.nifty_option_capital_policy import DEFAULT_CAPITAL_ALLOCATION
 
 
 def calculate_whole_lot_quantity(

@@ -18,6 +18,8 @@ No broker communication.
 No main.py modification.
 """
 
+from uuid import uuid4
+
 from modules.nifty_option_v20_1_capital_allocation_qualification import (
     qualify_capital_allocation,
 )
@@ -178,9 +180,9 @@ def build_exit_qualification():
         "Target 2": TARGET_2,
         "Target 3": TARGET_3,
 
-        "Risk Reward 1": 1.5,
-        "Risk Reward 2": 2.0,
-        "Risk Reward 3": 3.0,
+        "Risk Reward 1": 0.5,
+        "Risk Reward 2": 1.0,
+        "Risk Reward 3": 2.0,
 
         # Exact V15.1 controlled paper-trade requirements
         "Entry Qualification": "ENTRY_QUALIFIED",
@@ -437,7 +439,7 @@ def main():
     mapped_entry = map_paper_fill_to_v15_entry(
         paper_fill,
         v15_qualification,
-        trade_id="JKJ-V18-TEST-001",
+        trade_id=f"JKJ-V18-{uuid4().hex[:12]}",
     )
 
     assert mapped_entry["Status"] == (

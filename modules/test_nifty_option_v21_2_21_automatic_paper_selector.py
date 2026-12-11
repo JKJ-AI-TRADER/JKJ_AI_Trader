@@ -7,10 +7,12 @@ from modules.nifty_option_v21_2_21_automatic_paper_selector import (
 )
 
 
-def candidate(symbol, rank, strike=24000):
+def candidate(symbol, rank, strike=24000, exchange="NFO", token=123456):
     return {
         "Trading Symbol": symbol,
         "Underlying": "NIFTY",
+        "Exchange": exchange,
+        "Instrument Token": token,
         "Expiry": "2026-11-10",
         "Strike": strike,
         "Option Type": "CE",
@@ -18,11 +20,13 @@ def candidate(symbol, rank, strike=24000):
     }
 
 
-def risk_record(symbol, strike=24000, entry=100.0, stop=90.0, target=120.0):
+def risk_record(symbol, strike=24000, entry=100.0, stop=90.0, target=120.0, exchange="NFO", token=123456):
     return {
         "Status": "RISK_STOP_TARGETS_COMPLETE",
         "Trading Symbol": symbol,
         "Underlying": "NIFTY",
+        "Exchange": exchange,
+        "Instrument Token": token,
         "Expiry": "2026-11-10",
         "Strike": strike,
         "Option Type": "CE",
@@ -100,6 +104,28 @@ class AutomaticPaperSelectorTests(unittest.TestCase):
 
         self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATE")
         self.assertIsNone(result["Selected Candidate"])
+
+    def test_rejects_exchange_mismatch(self):
+        selected = candidate("NIFTY10NOV26CE24000", 1)
+        wrong_exchange = risk_record(
+            "NIFTY10NOV26CE24000", exchange="BFO"
+        )
+
+        d1, risk = inputs([selected], [wrong_exchange])
+        result = select_automatic_paper_candidate(d1, risk)
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATE")
+
+    def test_rejects_instrument_token_mismatch(self):
+        selected = candidate("NIFTY10NOV26CE24000", 1)
+        wrong_token = risk_record(
+            "NIFTY10NOV26CE24000", token=999999
+        )
+
+        d1, risk = inputs([selected], [wrong_token])
+        result = select_automatic_paper_candidate(d1, risk)
+
+        self.assertEqual(result["Status"], "NO_QUALIFIED_CANDIDATE")
 
     def test_rejects_duplicate_risk_matches_as_ambiguous(self):
         selected = candidate("NIFTY10NOV26CE24000", 1)
@@ -180,11 +206,11 @@ class WholeLotSizingTests(unittest.TestCase):
 
         result = calculate_whole_lot_quantity(100.0, 50)
 
-        self.assertEqual(DEFAULT_CAPITAL_ALLOCATION, 25000.0)
+        self.assertEqual(DEFAULT_CAPITAL_ALLOCATION, 35000.0)
         self.assertEqual(result["Status"], "SIZING_COMPLETE")
-        self.assertEqual(result["Quantity"], 250)
-        self.assertEqual(result["Whole Lots"], 5)
-        self.assertEqual(result["Estimated Notional"], 25000.0)
+        self.assertEqual(result["Quantity"], 350)
+        self.assertEqual(result["Whole Lots"], 7)
+        self.assertEqual(result["Estimated Notional"], 35000.0)
 
     def test_allocation_can_be_increased_at_runtime(self):
         from modules.nifty_option_v21_2_21_automatic_paper_selector import (
@@ -247,6 +273,8 @@ class FreshEntryQuoteTests(unittest.TestCase):
             "Status": "RISK_STOP_TARGETS_COMPLETE",
             "Trading Symbol": self.symbol,
             "Underlying": "NIFTY",
+            "Exchange": "NFO",
+            "Instrument Token": self.token,
             "Expiry": "2026-11-10",
             "Strike": 24000,
             "Option Type": "CE",
@@ -369,6 +397,8 @@ class MultiIndexFreshEntryQuoteTests(unittest.TestCase):
                     "Status": "RISK_STOP_TARGETS_COMPLETE",
                     "Trading Symbol": symbol,
                     "Underlying": underlying,
+                    "Exchange": exchange,
+                    "Instrument Token": token,
                     "Expiry": "2026-11-10",
                     "Strike": 24000,
                     "Option Type": "CE",
@@ -445,6 +475,36 @@ class AutomaticPaperCandidateListTests(unittest.TestCase):
         self.assertFalse(result["Trade Executed"])
         self.assertFalse(result["Paper Trade Created"])
         self.assertFalse(result["Live Order"])
+
+    def test_candidate_list_rejects_exchange_mismatch(self):
+        from modules.nifty_option_v21_2_21_automatic_paper_selector import (
+            list_automatic_paper_candidates,
+        )
+
+        selected = candidate("NIFTY10NOV26CE24000", 1)
+        wrong_exchange = risk_record(
+            "NIFTY10NOV26CE24000", exchange="BFO"
+        )
+        d1, risk = inputs([selected], [wrong_exchange])
+
+        result = list_automatic_paper_candidates(d1, risk)
+
+        self.assertEqual(result["Candidates"], [])
+
+    def test_candidate_list_rejects_instrument_token_mismatch(self):
+        from modules.nifty_option_v21_2_21_automatic_paper_selector import (
+            list_automatic_paper_candidates,
+        )
+
+        selected = candidate("NIFTY10NOV26CE24000", 1)
+        wrong_token = risk_record(
+            "NIFTY10NOV26CE24000", token=999999
+        )
+        d1, risk = inputs([selected], [wrong_token])
+
+        result = list_automatic_paper_candidates(d1, risk)
+
+        self.assertEqual(result["Candidates"], [])
 
     def test_excludes_invalid_risk_and_preserves_lower_ranked_candidate(self):
         from modules.nifty_option_v21_2_21_automatic_paper_selector import (

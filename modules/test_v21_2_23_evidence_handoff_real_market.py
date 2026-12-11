@@ -74,6 +74,10 @@ from modules.nifty_option_v21_2_22_c_evidence_reconciliation import (
     reconcile_candidates,
 )
 
+from modules.nifty_option_v21_2_26_real_market_quality import (
+    evaluate_b2_market_quality,
+)
+
 from modules.nifty_option_v21_2_22_d_final_evidence_gate import (
     evaluate_final_evidence_gate,
 )
@@ -495,8 +499,37 @@ def main():
     # 13. V21.2.22-D Final Evidence Gate
     # ---------------------------------------------------------
 
+    market_quality_result = evaluate_b2_market_quality(
+        detailed_evidence=detailed_evidence,
+        capital_allocation=25_000.0,
+    )
+
+    if not isinstance(market_quality_result, dict):
+        raise RuntimeError("V21.2.26 market-quality result is invalid.")
+
+    if market_quality_result.get("Status") != (
+        "B2_MARKET_QUALITY_COMPLETE"
+    ):
+        raise RuntimeError("V21.2.26 market-quality evaluation failed.")
+
+    if (
+        market_quality_result.get("Live Order") is not False
+        or market_quality_result.get("Paper Trade") is not False
+    ):
+        raise RuntimeError("V21.2.26 safety flags are not explicitly disabled.")
+
+    print(
+        "V21.2.26 Market Quality:",
+        market_quality_result.get("Status"),
+    )
+    print(
+        "Market Quality Candidate Count:",
+        market_quality_result.get("Candidate Count"),
+    )
+
     final_evidence_result = evaluate_final_evidence_gate(
-        reconciliation_result
+        reconciliation_result,
+        market_quality_result,
     )
 
     if final_evidence_result.get("Status") != (

@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 
 from modules.nifty_option_v21_2_27_net_profit_risk_gate import (
+    DEFAULT_CAPITAL_ALLOCATION,
+    DEFAULT_MAX_NET_LOSS,
     evaluate_net_profit_risk_gate,
 )
 
@@ -129,6 +131,10 @@ class TestV21227NetProfitRiskGate(unittest.TestCase):
             result["Rejected Quantities"][0]["Reasons"],
         )
 
+
+    def test_shared_allocation_and_loss_limit_policy(self):
+        self.assertEqual(DEFAULT_CAPITAL_ALLOCATION, 35000.0)
+        self.assertEqual(DEFAULT_MAX_NET_LOSS, 1000.0)
 
     @patch(
         "modules.nifty_option_v21_2_27_net_profit_risk_gate."

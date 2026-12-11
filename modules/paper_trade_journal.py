@@ -161,18 +161,26 @@ def open_trade_with_journal(trade):
                 """
             )
 
-            try:
-                connection.execute(
-                    "INSERT INTO paper_trade_ids (trade_id) VALUES (?)",
-                    (trade_id,),
+            # Reserve new IDs, while allowing an existing reservation
+            # to be consumed once by its first journal record.
+            connection.execute(
+                "INSERT OR IGNORE INTO paper_trade_ids (trade_id) VALUES (?)",
+                (trade_id,),
+            )
+
+            existing_record = connection.execute(
+                """
+                SELECT 1
+                FROM paper_trade_records
+                WHERE trade_id = ?
+                """,
+                (trade_id,),
+            ).fetchone()
+
+            if existing_record is not None:
+                raise DuplicateTradeIDError(
+                    f"Trade ID already registered: {trade_id}"
                 )
-            except sqlite3.IntegrityError as exc:
-                if "UNIQUE constraint failed" in str(exc) or \
-                        "PRIMARY KEY" in str(exc):
-                    raise DuplicateTradeIDError(
-                        f"Trade ID already registered: {trade_id}"
-                    ) from exc
-                raise
 
             connection.execute(
                 """

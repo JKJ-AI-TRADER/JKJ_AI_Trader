@@ -632,8 +632,30 @@ def refresh_developing_candidates_v2(
                 0,
             ),
             "Recent Movement %": movement,
+            "Movement Since 9:15 %": _number(
+                evidence.get("Movement Since 9:15 %")
+            ),
             "Velocity %/sec": velocity,
             "Acceleration %/sec2": acceleration,
+            "Movement Quality": evidence.get("Movement Quality"),
+            "Movement Quality Status": evidence.get(
+                "Movement Quality Status"
+            ),
+            "Movement Quality Developing Move": evidence.get(
+                "Movement Quality Developing Move"
+            ),
+            "Movement Quality Potential Reversal": evidence.get(
+                "Movement Quality Potential Reversal"
+            ),
+            "Movement Quality Latest Change %": _number(
+                evidence.get("Movement Quality Latest Change %")
+            ),
+            "Movement Quality Previous Change %": _number(
+                evidence.get("Movement Quality Previous Change %")
+            ),
+            "Movement Quality Pullback Ratio": _number(
+                evidence.get("Movement Quality Pullback Ratio")
+            ),
             "Ranking Score": ranking_score,
             "Current Movement %": _number(
                 latest.get("Recent Movement %")

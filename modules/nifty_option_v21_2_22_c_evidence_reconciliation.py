@@ -249,9 +249,11 @@ def _price_movement(
 
 def _extract_v12_6(
     momentum_result: Dict[str, Any],
-    symbol: str,
+    expected_identity: tuple,
 ) -> Dict[str, Any]:
     """Extract exactly one contract result from a completed V12.6 run."""
+
+    symbol = expected_identity[0]
 
     if not isinstance(momentum_result, dict):
         return {"Valid": False, "Reason": "V12.6 result is not a dictionary."}
@@ -282,6 +284,29 @@ def _extract_v12_6(
         }
 
     result = matches[0]
+
+    actual_identity, identity_error = (
+        _normalise_contract_identity(result)
+    )
+
+    if identity_error:
+        return {
+            "Valid": False,
+            "Reason": (
+                "V12.6 seven-field identity is invalid: "
+                + identity_error
+            ),
+        }
+
+    if actual_identity != expected_identity:
+        return {
+            "Valid": False,
+            "Reason": (
+                "V12.6 contract identity does not match "
+                "the qualification identity."
+            ),
+        }
+
     momentum_sequence = result.get("Momentum Sequence")
     momentum_confirmation = result.get("Momentum Confirmation")
 
@@ -529,7 +554,10 @@ def reconcile_candidate(
             len(observations),
         )
 
-    v12_6 = _extract_v12_6(momentum_result, symbol)
+    v12_6 = _extract_v12_6(
+        momentum_result,
+        qualification_identity,
+    )
     if not v12_6.get("Valid"):
         return insufficient(
             v12_6.get("Reason", "V12.6 evidence is invalid."),

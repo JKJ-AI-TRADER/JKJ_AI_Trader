@@ -57,6 +57,7 @@ def main():
             "expiry": "2026-10-06",
             "strike": 22500.0,
             "instrument_type": "CE",
+            "lot_size": 1,  # Synthetic fixture only; not a live lot-size reference.
         }
 
         prices = [100.00, 101.50, 103.50, 106.00]

@@ -25,11 +25,11 @@ uncommitted. It is NOT automatically reassigned.
 Wisdom Before Wealth.
 """
 
-from nifty_option_v17_7_capital_quantity_reconciliation import (
+from modules.nifty_option_v17_7_capital_quantity_reconciliation import (
     reconcile_capital_to_quantity
 )
 
-from nifty_option_v17_7_quantity_contract_validation import (
+from modules.nifty_option_v17_7_quantity_contract_validation import (
     validate_quantity_against_contract
 )
 

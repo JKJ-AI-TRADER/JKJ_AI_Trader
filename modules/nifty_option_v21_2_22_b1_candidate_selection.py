@@ -41,6 +41,57 @@ def _number(value: Any) -> float:
         return 0.0
 
 
+def _passes_freshness_gate(candidate: Dict[str, Any]) -> tuple[bool, str]:
+    """
+    B.1 freshness/lifecycle protection.
+
+    Ranking remains based on the existing B refresh evidence.
+    This gate only checks whether the candidate is still developing
+    at the latest available observation before allowing it into B.2.
+
+    Observation/selection layer only.
+    No trading authorization is created here.
+    """
+
+    lifecycle_state = str(
+        candidate.get("Lifecycle State") or ""
+    ).strip().upper()
+
+    # A candidate that has already entered retreat/reversal/flat
+    # must not consume a B.1 selection slot.
+    rejected_states = {
+        "RETREAT",
+        "REVERSING",
+        "FLAT",
+    }
+
+    if lifecycle_state in rejected_states:
+        return False, f"REJECT_{lifecycle_state}"
+
+    current_movement = _number(
+        candidate.get("Current Movement %")
+    )
+    current_velocity = _number(
+        candidate.get("Current Velocity %/sec")
+    )
+    current_acceleration = _number(
+        candidate.get("Current Acceleration %/sec2")
+    )
+
+    # The current observation must still show positive developing
+    # movement. We intentionally do not introduce new thresholds.
+    if current_movement <= 0.0:
+        return False, "REJECT_NON_POSITIVE_CURRENT_MOVEMENT"
+
+    if current_velocity <= 0.0:
+        return False, "REJECT_NON_POSITIVE_CURRENT_VELOCITY"
+
+    if current_acceleration <= 0.0:
+        return False, "REJECT_NON_POSITIVE_CURRENT_ACCELERATION"
+
+    return True, "FRESH_DEVELOPING"
+
+
 def select_candidates(
     b2_result: Dict[str, Any],
     max_candidates: int = MAX_SELECTED_CANDIDATES,
@@ -121,16 +172,59 @@ def select_candidates(
 
     eligible.sort(
         key=lambda item: (
-            item["Selection Priority"],
-            item["Selection Age"],
             -_number(
                 item.get("Ranking Score", 0.0)
             ),
+            item["Selection Priority"],
+            item["Selection Age"],
             item.get("Trading Symbol", ""),
         )
     )
 
-    selected = eligible[:limit]
+    # ------------------------------------------------------------------
+    # B.1 freshness/lifecycle gate
+    #
+    # Preserve the existing B.1 ranking order, but do not allow a
+    # candidate that has already retreated to consume one of the
+    # limited B.1 selection slots. Continue down the ranked list
+    # and promote the next fresh candidate.
+    # ------------------------------------------------------------------
+
+    selected: List[Dict[str, Any]] = []
+    freshness_audit: List[Dict[str, Any]] = []
+
+    for candidate in eligible:
+        if len(selected) >= limit:
+            break
+
+        fresh, freshness_status = _passes_freshness_gate(candidate)
+
+        audit_item = {
+            "Trading Symbol": candidate.get("Trading Symbol"),
+            "Selection Rank Before Freshness Gate": (
+                len(freshness_audit) + 1
+            ),
+            "Lifecycle State": candidate.get("Lifecycle State"),
+            "Current Movement %": candidate.get(
+                "Current Movement %"
+            ),
+            "Current Velocity %/sec": candidate.get(
+                "Current Velocity %/sec"
+            ),
+            "Current Acceleration %/sec2": candidate.get(
+                "Current Acceleration %/sec2"
+            ),
+            "Freshness Gate": freshness_status,
+        }
+
+        freshness_audit.append(audit_item)
+
+        candidate["Freshness Gate"] = freshness_status
+
+        if not fresh:
+            continue
+
+        selected.append(candidate)
 
     for rank, candidate in enumerate(
         selected,
@@ -144,6 +238,9 @@ def select_candidates(
         "Selection Applied": True,
         "Selected Count": len(selected),
         "Eligible Candidate Count": len(eligible),
+        "Freshness Gate Applied": True,
+        "Freshness Gate Audit": freshness_audit,
+        "Fresh Candidates Available": len(selected),
         "Maximum Selected Candidates": limit,
         "Maximum Recent Developing Age":
             MAX_RECENT_DEVELOPING_AGE,

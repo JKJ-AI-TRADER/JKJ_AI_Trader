@@ -58,7 +58,7 @@ def scenario():
 
 class NiftyEntryFilterTests(unittest.TestCase):
 
-    def test_accepts_all_approved_indexes(self):
+    def test_accepts_only_nifty_and_excludes_other_approved_indexes(self):
         refresh, qualification = scenario()
 
         result = filter_nifty_entry_candidates(
@@ -68,23 +68,21 @@ class NiftyEntryFilterTests(unittest.TestCase):
 
         self.assertEqual(result["Status"], "NIFTY_ENTRY_FILTER_COMPLETE")
         self.assertEqual(result["Original Candidate Count"], 4)
-        self.assertEqual(result["NIFTY Candidate Count"], 4)
-        self.assertEqual(result["Excluded Other-Index Count"], 0)
+        self.assertEqual(result["NIFTY Candidate Count"], 1)
+        self.assertEqual(result["Excluded Other-Index Count"], 3)
         self.assertEqual(result["Rejected Candidate Count"], 0)
 
-        symbols = [
-            item["Trading Symbol"]
-            for item in result["NIFTY Candidates"]
-        ]
+        self.assertEqual(
+            [item["Trading Symbol"] for item in result["NIFTY Candidates"]],
+            ["NIFTY_A_CE"],
+        )
 
         self.assertEqual(
-            symbols,
-            [
-                "NIFTY_A_CE",
-                "BANKNIFTY_A_CE",
-                "FINNIFTY_A_CE",
-                "SENSEX_A_CE",
-            ],
+            {
+                item["Trading Symbol"]
+                for item in result["Excluded Candidates"]
+            },
+            {"BANKNIFTY_A_CE", "FINNIFTY_A_CE", "SENSEX_A_CE"},
         )
 
     def test_preserves_order_scores_and_original_inputs(self):
@@ -103,12 +101,12 @@ class NiftyEntryFilterTests(unittest.TestCase):
 
         self.assertEqual(
             [item["Selection Rank"] for item in accepted],
-            [1, 2, 3, 4],
+            [1],
         )
 
         self.assertEqual(
             [item["Ranking Score"] for item in accepted],
-            [89.0, 88.0, 87.0, 86.0],
+            [89.0],
         )
 
         self.assertEqual(
@@ -131,20 +129,10 @@ class NiftyEntryFilterTests(unittest.TestCase):
             qualification,
         )
 
-        self.assertEqual(result["NIFTY Candidate Count"], 3)
+        self.assertEqual(result["NIFTY Candidate Count"], 0)
+        self.assertEqual(result["Excluded Other-Index Count"], 3)
         self.assertEqual(result["Rejected Candidate Count"], 1)
-
-        self.assertEqual(
-            [
-                item["Trading Symbol"]
-                for item in result["NIFTY Candidates"]
-            ],
-            [
-                "BANKNIFTY_A_CE",
-                "FINNIFTY_A_CE",
-                "SENSEX_A_CE",
-            ],
-        )
+        self.assertEqual(result["NIFTY Candidates"], [])
 
     def test_rejects_missing_identity(self):
         refresh, qualification = scenario()
@@ -156,7 +144,8 @@ class NiftyEntryFilterTests(unittest.TestCase):
             qualification,
         )
 
-        self.assertEqual(result["NIFTY Candidate Count"], 3)
+        self.assertEqual(result["NIFTY Candidate Count"], 0)
+        self.assertEqual(result["Excluded Other-Index Count"], 3)
         self.assertEqual(result["Rejected Candidate Count"], 1)
 
     def test_rejects_wrong_exchange(self):
@@ -181,8 +170,8 @@ class NiftyEntryFilterTests(unittest.TestCase):
             qualification,
         )
 
-        self.assertEqual(result["NIFTY Candidate Count"], 4)
-        self.assertEqual(result["Excluded Other-Index Count"], 1)
+        self.assertEqual(result["NIFTY Candidate Count"], 1)
+        self.assertEqual(result["Excluded Other-Index Count"], 4)
 
         excluded_symbols = [
             item["Trading Symbol"]
@@ -216,11 +205,17 @@ class NiftyEntryFilterTests(unittest.TestCase):
             qualification,
         )
 
-        self.assertEqual(result["NIFTY Candidate Count"], 4)
-        self.assertEqual(result["Excluded Other-Index Count"], 1)
+        self.assertEqual(result["NIFTY Candidate Count"], 1)
+        self.assertEqual(result["Excluded Other-Index Count"], 4)
 
+        unsupported_records = [
+            item
+            for item in result["Excluded Candidates"]
+            if item.get("Trading Symbol") == "MIDCPNIFTY_A_CE"
+        ]
+        self.assertEqual(len(unsupported_records), 1)
         self.assertEqual(
-            result["Excluded Candidates"][0]["Underlying"],
+            unsupported_records[0]["Underlying"],
             "MIDCPNIFTY",
         )
 

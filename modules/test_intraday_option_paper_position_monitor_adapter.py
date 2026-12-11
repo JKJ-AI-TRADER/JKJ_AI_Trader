@@ -92,10 +92,12 @@ def make_observed(
     trading_symbol="NIFTY2691525000PE",
     instrument_token=12125186,
     underlying="NIFTY",
+    last_trade_time=None,
 ):
-    last_trade_time = datetime.now(
-        timezone(timedelta(hours=5, minutes=30))
-    )
+    if last_trade_time is None:
+        last_trade_time = datetime.now(
+            timezone(timedelta(hours=5, minutes=30))
+        )
 
     return {
         "Status": "READY",
@@ -193,10 +195,20 @@ def run_mocked_hold_path(
         "Position Status": "HOLD",
     }
 
-    observed = make_observed(
+    test_ist = timezone(timedelta(hours=5, minutes=30))
+
+    observed_first = make_observed(
         trading_symbol=trading_symbol,
         instrument_token=instrument_token,
         underlying=underlying,
+        last_trade_time=datetime(2026, 11, 5, 13, 59, 45, tzinfo=test_ist),
+    )
+
+    observed_second = make_observed(
+        trading_symbol=trading_symbol,
+        instrument_token=instrument_token,
+        underlying=underlying,
+        last_trade_time=datetime(2026, 11, 5, 14, 0, 45, tzinfo=test_ist),
     )
 
     observation_history = PositionObservationHistory()
@@ -229,7 +241,7 @@ def run_mocked_hold_path(
     ), patch(
         "modules.intraday_option_paper_position_monitor_adapter."
         "observe_option_market",
-        return_value=observed,
+        side_effect=[observed_first, observed_second],
     ), patch(
         "modules.intraday_option_paper_position_monitor_adapter."
         "evaluate_position_observation",
@@ -393,7 +405,12 @@ def test_first_observation_blocks_before_v10():
         spot_symbol="NSE:NIFTY 50",
     )
 
-    observed = make_observed()
+    observed = make_observed(
+        last_trade_time=datetime(
+            2026, 11, 5, 13, 59, 45,
+            tzinfo=timezone(timedelta(hours=5, minutes=30)),
+        )
+    )
 
     observation_history = PositionObservationHistory()
 
@@ -483,7 +500,12 @@ def test_real_bridge_movement_context_reaches_v10():
 
     observation_history = PositionObservationHistory()
 
-    first_observed = make_observed()
+    first_observed = make_observed(
+        last_trade_time=datetime(
+            2026, 11, 5, 14, 0, 0,
+            tzinfo=timezone(timedelta(hours=5, minutes=30)),
+        )
+    )
     first_observed.update(
         {
             "Expiry": trade["Expiry"],
@@ -505,6 +527,7 @@ def test_real_bridge_movement_context_reaches_v10():
             "Volume": 120000,
             "Open Interest": 52000,
             "Timestamp": "2026-11-05T14:01:00+05:30",
+            "Last Trade Time": "2026-11-05T14:00:45+05:30",
             "Underlying Spot Price": 24980.0,
         }
     )

@@ -14,6 +14,7 @@ from modules.intraday_paper_trading import (
     process_paper_exit,
 )
 import modules.paper_trade_journal as paper_trade_journal
+from modules.paper_trade_id_registry import register_trade_id
 
 from modules.paper_trade_journal import (
     PaperTradeJournalError,
@@ -64,6 +65,53 @@ class PaperTradeJournalLifecycleTests(unittest.TestCase):
 
         recovered = recover_open_trades()
         self.assertIn(trade, recovered)
+
+    def test_pre_reserved_trade_survives_database_reopen_and_recovery(self):
+        trade_id = "JOURNAL-PRE-RESERVED-RESTART-001"
+
+        self.assertTrue(register_trade_id(trade_id))
+
+        trade = open_paper_trade(
+            trade_id=trade_id,
+            symbol="NIFTY-TEST",
+            instrument_type="OPTIONS",
+            entry_price=100.0,
+            quantity=10,
+            stop_loss=95.0,
+            target=110.0,
+        )
+
+        self.assertEqual(trade["Status"], "OPEN")
+        self.assertEqual(trade["Trade ID"], trade_id)
+
+        # A second opening with the same ID must be rejected.
+        duplicate = open_paper_trade(
+            trade_id=trade_id,
+            symbol="NIFTY-TEST",
+            instrument_type="OPTIONS",
+            entry_price=100.0,
+            quantity=10,
+            stop_loss=95.0,
+            target=110.0,
+        )
+        self.assertEqual(duplicate["Status"], "ERROR")
+
+        # Explicitly close a database connection before recovery.
+        connection = paper_trade_journal._connect()
+        connection.close()
+
+        # Recovery uses a fresh connection to the same temporary database.
+        recovered = recover_open_trades()
+
+        matching = [
+            item for item in recovered
+            if item.get("Trade ID") == trade_id
+        ]
+
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0]["Status"], "OPEN")
+        self.assertEqual(matching[0]["Trade ID"], trade_id)
+        self.assertEqual(matching[0]["Current Quantity"], 10)
 
     def test_price_update_is_persisted(self):
         trade = self.open_trade()

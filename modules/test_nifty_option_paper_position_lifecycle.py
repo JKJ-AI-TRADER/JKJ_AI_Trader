@@ -14,6 +14,8 @@ Tests:
 Wisdom Before Wealth.
 """
 
+from uuid import uuid4
+
 from modules.nifty_option_paper_position_lifecycle import (
     update_paper_position,
     process_paper_position_exit,
@@ -28,7 +30,7 @@ from modules.intraday_paper_trading import (
 def create_trade():
 
     return open_paper_trade(
-        trade_id="JKJ-V15-006",
+        trade_id=f"JKJ-V15-{uuid4().hex[:12]}",
         symbol="NIFTY26SEP25000CE",
         instrument_type="OPTION",
         entry_price=100,

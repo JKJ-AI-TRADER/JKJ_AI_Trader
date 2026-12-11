@@ -84,5 +84,20 @@ class PaperTradeIDProtectionTests(unittest.TestCase):
         )
 
 
+    def test_pre_reserved_id_can_be_opened_once_and_duplicate_is_rejected(self):
+        trade_id = "OFFLINE-PRE-RESERVED-001"
+
+        self.assertTrue(register_trade_id(trade_id))
+
+        first_trade = self.open_valid_trade(trade_id)
+        second_trade = self.open_valid_trade(trade_id)
+
+        self.assertEqual(first_trade.get("Status"), "OPEN")
+        self.assertEqual(second_trade.get("Status"), "ERROR")
+        self.assertEqual(
+            second_trade.get("Reason"),
+            "Duplicate Trade ID rejected",
+        )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

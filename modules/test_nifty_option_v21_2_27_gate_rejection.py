@@ -44,6 +44,8 @@ class GateRejectionTests(unittest.TestCase):
     def test_rejected_gate_never_registers_trade_id(self):
         candidate_list = {
             "Status": "AUTOMATIC_CANDIDATE_LIST_COMPLETE",
+            "Candidates Considered": 1,
+            "Rejected Candidates": [],
             "Candidates": [{
                 "Candidate": CANDIDATE,
                 "Risk Contract": RISK,
@@ -82,7 +84,10 @@ class GateRejectionTests(unittest.TestCase):
              patch.object(engine, "register_trade_id") as register:
 
             result = engine._prepare_automatic_paper_trade(
-                {}, {}, FakeKite()
+                {"Qualified Candidates": [{"Trading Symbol": SYMBOL}]},
+                {},
+                FakeKite(),
+                paper_trade_enabled=True,
             )
 
         self.assertEqual(

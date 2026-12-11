@@ -222,6 +222,28 @@ def main():
                 f"{momentum_confirmation.get('Momentum Confirmation')}"
             )
 
+        movement_quality = result.get(
+            "Movement Quality"
+        )
+
+        print(
+            f"  Movement Quality Raw: "
+            f"{movement_quality}"
+        )
+
+        if isinstance(
+            movement_quality,
+            dict,
+        ):
+            print(
+                f"  Movement Quality: "
+                f"{movement_quality.get('Status')}"
+            )
+            print(
+                f"  Developing: "
+                f"{movement_quality.get('Developing Move')}"
+            )
+
     print()
 
     print(

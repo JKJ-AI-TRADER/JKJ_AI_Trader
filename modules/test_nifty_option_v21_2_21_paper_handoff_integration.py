@@ -1,7 +1,7 @@
 """Offline tests for the actual V21.2.21 optional paper-handoff helper."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from modules import nifty_option_v21_2_21_automated_engine as engine
 
@@ -71,26 +71,159 @@ class FakeKite:
             raise AssertionError("Unexpected exchange requested")
         return [valid_instrument()]
 
+    def quote(self, instruments):
+        if instruments != ["NFO:NIFTYTEST"]:
+            raise AssertionError("Unexpected quote request")
+        return {"NFO:NIFTYTEST": {}}
+
 
 def attempt(risk=None, **overrides):
-    # Enable the module gate only within tests that exercise downstream
-    # handoff validation. Tests for the safety gate can explicitly set False.
-    module_paper_trade_flag = overrides.pop("module_paper_trade_flag", True)
+    # All external boundaries are mocked: these tests never contact a broker
+    # or write to the persistent Trade ID registry.
+    module_paper_trade_flag = overrides.pop("module_paper_trade_flag", False)
+    fresh_quote_override = overrides.pop("_fresh_quote_validation", None)
+    gate_override = overrides.pop("_net_profit_gate_result", None)
+    registry_override = overrides.pop("_registry_result", True)
+    registry_side_effect = overrides.pop("_registry_side_effect", None)
+    registry_mock = overrides.pop("_registry_mock", None)
+
     args = {
         "risk_result": risk if risk is not None else valid_risk_result(),
         "paper_trade_enabled": True,
         "paper_trade_symbol": "NIFTYTEST",
         "paper_trade_quantity": 65,
         "paper_trade_id": "OFFLINE-TEST-001",
+        "d1_authorized_b1_result": {
+            "Status": "D1_AUTHORIZED_B1_RESULT_COMPLETE",
+            "Qualified Candidates": [
+                valid_risk_result()["Results"][0]
+            ],
+            "Authorized Candidate Count": 1,
+        },
         "kite": FakeKite(),
         "detailed_evidence": valid_evidence(),
     }
     args.update(overrides)
-    with patch.object(engine, "PAPER_TRADE", module_paper_trade_flag):
-        return engine._attempt_optional_paper_handoff(**args)
+
+    risk_for_quote = args["risk_result"]
+    contract_for_quote = (
+        risk_for_quote.get("Results", [None])[0]
+        if isinstance(risk_for_quote, dict)
+        else None
+    )
+    if not isinstance(contract_for_quote, dict):
+        contract_for_quote = valid_risk_result()["Results"][0]
+
+    fresh_validation = fresh_quote_override or {
+        "Status": "FRESH_ENTRY_QUOTE_VALIDATED",
+        "Risk Contract": dict(contract_for_quote),
+        "Fresh Entry Price": 100.0,
+        "Quantity": args["paper_trade_quantity"],
+    }
+
+    def mocked_gate(**kwargs):
+        if gate_override is not None:
+            return gate_override
+        return {
+            "Status": "GATE_PASSED",
+            "Quantity": kwargs["max_quantity"],
+        }
+
+    with (
+        patch.object(engine, "PAPER_TRADE", module_paper_trade_flag),
+        patch.object(
+            engine,
+            "validate_fresh_entry_quote",
+            return_value=fresh_validation,
+        ),
+        patch.object(
+            engine,
+            "evaluate_net_profit_risk_gate",
+            side_effect=mocked_gate,
+        ),
+    ):
+        if registry_mock is not None:
+            with patch.object(
+                engine,
+                "register_trade_id",
+                new=registry_mock,
+            ):
+                return engine._attempt_optional_paper_handoff(**args)
+
+        with patch.object(
+            engine,
+            "register_trade_id",
+            return_value=registry_override,
+            side_effect=registry_side_effect,
+        ):
+            return engine._attempt_optional_paper_handoff(**args)
 
 
 class V2121PaperHandoffIntegrationTests(unittest.TestCase):
+    def test_fresh_quote_rejection_blocks_registration_and_handoff(self):
+        registry = Mock()
+
+        with patch.object(
+            engine,
+            "create_v21_2_v14_5_paper_handoff",
+        ) as handoff:
+            result = attempt(
+                _fresh_quote_validation={
+                    "Status": "FRESH_ENTRY_QUOTE_REJECTED",
+                    "Reason": "Offline stale-quote test",
+                },
+                _registry_mock=registry,
+            )
+
+        self.assertEqual(
+            result["Status"],
+            "PAPER_HANDOFF_FRESH_QUOTE_REJECTED",
+        )
+        self.assertFalse(result["Paper Trade Opened"])
+        registry.assert_not_called()
+        handoff.assert_not_called()
+
+    def test_net_profit_gate_rejection_blocks_registration_and_handoff(self):
+        registry = Mock()
+
+        with patch.object(
+            engine,
+            "create_v21_2_v14_5_paper_handoff",
+        ) as handoff:
+            result = attempt(
+                _net_profit_gate_result={
+                    "Status": "GATE_REJECTED",
+                    "Reason": "Offline financial-gate rejection test",
+                },
+                _registry_mock=registry,
+            )
+
+        self.assertEqual(
+            result["Status"],
+            "PAPER_HANDOFF_NET_PROFIT_RISK_GATE_REJECTED",
+        )
+        self.assertFalse(result["Paper Trade Opened"])
+        registry.assert_not_called()
+        handoff.assert_not_called()
+
+    def test_trade_id_registry_failure_blocks_downstream_handoff(self):
+        with patch.object(
+            engine,
+            "create_v21_2_v14_5_paper_handoff",
+        ) as handoff:
+            result = attempt(
+                _registry_side_effect=engine.TradeIDRegistryError(
+                    "Offline registry failure test"
+                ),
+            )
+
+        self.assertEqual(
+            result["Status"],
+            "PAPER_HANDOFF_TRADE_ID_REGISTRY_FAILED",
+        )
+        self.assertFalse(result["Paper Trade Opened"])
+        handoff.assert_not_called()
+
     def test_non_boolean_flag_rejected_before_broker_access(self):
         with patch.object(engine, "get_kite_session") as broker:
             result = engine.run_v21_2_21_automated_engine(
@@ -111,22 +244,62 @@ class V2121PaperHandoffIntegrationTests(unittest.TestCase):
         self.assertFalse(result["Paper Execution Performed"])
         handoff.assert_not_called()
 
-    def test_module_paper_trade_flag_blocks_handoff(self):
+    def test_explicit_authorization_passes_with_global_paper_flag_false(self):
+        downstream_rejected = {
+            "Status": "V21_2_V14_5_PAPER_HANDOFF_REJECTED",
+            "Broker Communication": False,
+            "Order Placement Permitted": False,
+        }
+
         with patch.object(
-            engine, "create_v21_2_v14_5_paper_handoff"
+            engine,
+            "create_v21_2_v14_5_paper_handoff",
+            return_value=downstream_rejected,
         ) as handoff:
             result = attempt(
                 paper_trade_enabled=True,
                 module_paper_trade_flag=False,
             )
 
-        self.assertEqual(
-            result["Status"],
-            "PAPER_HANDOFF_BLOCKED_MODULE_PAPER_TRADE_FLAG",
-        )
+        self.assertEqual(result["Status"], "PAPER_HANDOFF_REJECTED")
         self.assertFalse(result["Paper Trade Opened"])
         self.assertFalse(result["Paper Execution Performed"])
         self.assertFalse(result["Live Order Execution Performed"])
+        handoff.assert_called_once()
+
+    def test_missing_d1_authorization_blocks_handoff(self):
+        with patch.object(
+            engine, "create_v21_2_v14_5_paper_handoff"
+        ) as handoff:
+            result = attempt(d1_authorized_b1_result=None)
+
+        self.assertEqual(
+            result["Status"],
+            "PAPER_HANDOFF_D1_AUTHORIZATION_INVALID",
+        )
+        self.assertFalse(result["Paper Trade Opened"])
+        handoff.assert_not_called()
+
+    def test_mismatched_d1_identity_blocks_handoff(self):
+        unauthorized = valid_risk_result()["Results"][0]
+        unauthorized["Instrument Token"] = 999999
+
+        d1_result = {
+            "Status": "D1_AUTHORIZED_B1_RESULT_COMPLETE",
+            "Qualified Candidates": [unauthorized],
+            "Authorized Candidate Count": 1,
+        }
+
+        with patch.object(
+            engine, "create_v21_2_v14_5_paper_handoff"
+        ) as handoff:
+            result = attempt(d1_authorized_b1_result=d1_result)
+
+        self.assertEqual(
+            result["Status"],
+            "PAPER_HANDOFF_D1_AUTHORIZATION_NOT_UNIQUE",
+        )
+        self.assertFalse(result["Paper Trade Opened"])
         handoff.assert_not_called()
 
     def test_missing_matching_contract_rejected(self):
@@ -292,7 +465,7 @@ class V2121PaperHandoffIntegrationTests(unittest.TestCase):
             },
         }
 
-        with patch.object(engine, "PAPER_TRADE", True):
+        with patch.object(engine, "PAPER_TRADE", False):
             with patch.object(
                 engine,
                 "create_v21_2_v14_5_paper_handoff",
@@ -395,11 +568,20 @@ class V2121PaperHandoffIntegrationTests(unittest.TestCase):
         risk = valid_risk_result()
         risk["Results"][0]["Instrument Token"] = 999999
 
+        d1_result = {
+            "Status": "D1_AUTHORIZED_B1_RESULT_COMPLETE",
+            "Qualified Candidates": [risk["Results"][0]],
+            "Authorized Candidate Count": 1,
+        }
+
         with patch.object(
             engine,
             "create_v21_2_v14_5_paper_handoff",
         ) as handoff:
-            result = attempt(risk=risk)
+            result = attempt(
+                risk=risk,
+                d1_authorized_b1_result=d1_result,
+            )
 
         self.assertEqual(
             result["Status"],

@@ -23,16 +23,31 @@ SYMBOL_DEVELOPING = "NIFTY_TEST_DEVELOPING"
 SYMBOL_CONFLICT = "NIFTY_TEST_CONFLICT"
 SYMBOL_INSUFFICIENT = "NIFTY_TEST_INSUFFICIENT"
 
+SYNTHETIC_TOKENS = {
+    SYMBOL_PERSISTENT: 270001,
+    SYMBOL_DEVELOPING: 270002,
+    SYMBOL_CONFLICT: 270003,
+    SYMBOL_INSUFFICIENT: 270004,
+}
 
-def make_observations(prices):
+
+def contract_identity(symbol):
+    return {
+        "Trading Symbol": symbol,
+        "Underlying": "NIFTY",
+        "Exchange": "NFO",
+        "Instrument Token": SYNTHETIC_TOKENS[symbol],
+        "Expiry": "2026-10-06",
+        "Strike": 22500.0,
+        "Option Type": "CE",
+    }
+
+
+def make_observations(prices, symbol):
     return [
         {
             "Status": "RECORDED",
-            "Trading Symbol": "TEST",
-            "Underlying": "NIFTY",
-            "Expiry": "2026-10-06",
-            "Strike": 22500.0,
-            "Option Type": "CE",
+            **contract_identity(symbol),
             "Current Price": price,
             "NIFTY Spot Price": 22500.0,
             "Volume": 1000.0 + (index * 500),
@@ -50,7 +65,7 @@ def make_qualification(
 ):
     return {
         "Status": "CANDIDATE_QUALIFIED",
-        "Trading Symbol": symbol,
+        **contract_identity(symbol),
         "Lifecycle State": lifecycle,
         "Qualification": qualification,
         "Reason": "Synthetic validation candidate.",
@@ -103,26 +118,22 @@ def main():
             # Continuously rising:
             # classical V12.6 persistence can be supported.
             SYMBOL_PERSISTENT: make_observations(
-                [100.0, 102.0, 104.0, 106.0]
-            ),
+                [100.0, 102.0, 104.0, 106.0], SYMBOL_PERSISTENT),
 
             # Overall positive, but first interval DOWN:
             # DOWN -> UP -> UP
             # therefore V12.6 is NOT_PERSISTENT.
             SYMBOL_DEVELOPING: make_observations(
-                [100.0, 98.0, 103.0, 108.0]
-            ),
+                [100.0, 98.0, 103.0, 108.0], SYMBOL_DEVELOPING),
 
             # Overall positive but latest movement DOWN:
             # should be treated as evidence conflict.
             SYMBOL_CONFLICT: make_observations(
-                [100.0, 102.0, 105.0, 103.0]
-            ),
+                [100.0, 102.0, 105.0, 103.0], SYMBOL_CONFLICT),
 
             # Deliberately insufficient.
             SYMBOL_INSUFFICIENT: make_observations(
-                [100.0, 102.0, 104.0]
-            ),
+                [100.0, 102.0, 104.0], SYMBOL_INSUFFICIENT),
         },
     }
 
@@ -132,7 +143,7 @@ def main():
         "Status": "UNIFIED_MOMENTUM_COMPLETE",
         "Results": [
             {
-                "Trading Symbol": SYMBOL_PERSISTENT,
+                **contract_identity(SYMBOL_PERSISTENT),
                 "Status": "CONFIRMED",
                 "Momentum Sequence": {
                     "Persistence Status": "PERSISTENT",
@@ -143,7 +154,7 @@ def main():
                 },
             },
             {
-                "Trading Symbol": SYMBOL_DEVELOPING,
+                **contract_identity(SYMBOL_DEVELOPING),
                 "Status": "NOT_CONFIRMED",
                 "Momentum Sequence": {
                     "Persistence Status": "NOT_PERSISTENT",
@@ -154,7 +165,7 @@ def main():
                 },
             },
             {
-                "Trading Symbol": SYMBOL_CONFLICT,
+                **contract_identity(SYMBOL_CONFLICT),
                 "Status": "NOT_CONFIRMED",
                 "Momentum Sequence": {
                     "Persistence Status": "NOT_PERSISTENT",
@@ -165,7 +176,7 @@ def main():
                 },
             },
             {
-                "Trading Symbol": SYMBOL_INSUFFICIENT,
+                **contract_identity(SYMBOL_INSUFFICIENT),
                 "Status": "NOT_CONFIRMED",
                 "Momentum Sequence": {
                     "Persistence Status": "NOT_PERSISTENT",

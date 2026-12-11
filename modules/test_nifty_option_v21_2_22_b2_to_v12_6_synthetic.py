@@ -14,6 +14,12 @@ def main():
         "Selection Rank": 1,
         "Category": "CURRENT_DEVELOPING",
         "Lifecycle State": "STRENGTHENING",
+        "Underlying": "NIFTY",
+        "Exchange": "NFO",
+        "Instrument Token": 123456,
+        "Expiry": "2026-10-06",
+        "Strike": 22500.0,
+        "Option Type": "CE",
     }
 
     instrument = {
@@ -23,6 +29,8 @@ def main():
         "expiry": "2026-10-06",
         "strike": 22500.0,
         "instrument_type": "CE",
+        "exchange": "NFO",
+        "lot_size": 1,  # Synthetic fixture only; not a live lot-size reference.
     }
 
     prices = [

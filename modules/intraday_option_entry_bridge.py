@@ -14,6 +14,8 @@ This module does NOT:
 - replace the Entry Gate
 """
 
+import math
+
 from modules.intraday_cost_engine import (
     calculate_intraday_cost
 )
@@ -36,6 +38,8 @@ def evaluate_option_entry(
     target_price,
     quantity,
     peak_price=None,
+    slippage_per_side=0.0,
+    minimum_net_profit=0.0,
 ):
     """
     Evaluate an option candidate through:
@@ -129,7 +133,7 @@ def evaluate_option_entry(
 
     for field, value in numeric_values.items():
 
-        if not isinstance(
+        if isinstance(value, bool) or not isinstance(
             value,
             (int, float)
         ):
@@ -138,6 +142,20 @@ def evaluate_option_entry(
                 "Decision": "NO TRADE",
                 "Reasons": [
                     f"{field} must be numeric."
+                ],
+            }
+
+        try:
+            is_finite = math.isfinite(float(value))
+        except (OverflowError, TypeError, ValueError):
+            is_finite = False
+
+        if not is_finite:
+            return {
+                "Status": "INVALID",
+                "Decision": "NO TRADE",
+                "Reasons": [
+                    f"{field} must be a finite number."
                 ],
             }
 
@@ -222,24 +240,79 @@ def evaluate_option_entry(
     )
 
     # ---------------------------------------------------------
-    # COST ENGINE
+    # COST SCENARIOS V2
     # ---------------------------------------------------------
 
-    cost_result = calculate_intraday_cost(
-        instrument_type="options",
-        buy_price=entry_price,
-        sell_price=target_price,
+    try:
+        minimum_net_profit = float(minimum_net_profit)
+    except (TypeError, ValueError):
+        return {
+            "Status": "INVALID",
+            "Decision": "NO TRADE",
+            "Reasons": ["Minimum net profit must be numeric."],
+        }
+
+    if not math.isfinite(minimum_net_profit):
+        return {
+            "Status": "INVALID",
+            "Decision": "NO TRADE",
+            "Reasons": ["Minimum net profit must be finite."],
+        }
+
+    if minimum_net_profit < 0:
+        return {
+            "Status": "INVALID",
+            "Decision": "NO TRADE",
+            "Reasons": ["Minimum net profit cannot be negative."],
+        }
+
+    cost_scenarios = evaluate_option_trade_cost_scenarios(
+        entry_price=entry_price,
+        stop_loss_price=stop_loss_price,
+        target_price=target_price,
         quantity=quantity,
+        slippage_per_side=slippage_per_side,
     )
 
-    if cost_result.get("Status") not in ("PROFITABLE", "BREAKEVEN"):
+    if cost_scenarios.get("Status") != "READY":
+        return {
+            "Status": "READY",
+            "Decision": "NO TRADE",
+            "Reasons": ["Cost scenario calculation failed."],
+            "Cost Scenarios": cost_scenarios,
+        }
+
+    cost_result = cost_scenarios["Target Scenario"]
+
+    try:
+        target_net_pnl = float(cost_result["Net P&L"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {
+            "Status": "READY",
+            "Decision": "NO TRADE",
+            "Reasons": ["Target net P&L is missing or invalid."],
+            "Cost Scenarios": cost_scenarios,
+        }
+
+    if not math.isfinite(target_net_pnl):
+        return {
+            "Status": "READY",
+            "Decision": "NO TRADE",
+            "Reasons": ["Target net P&L must be finite."],
+            "Cost Scenarios": cost_scenarios,
+        }
+
+    if target_net_pnl <= minimum_net_profit:
         return {
             "Status": "READY",
             "Decision": "NO TRADE",
             "Reasons": [
-                "Cost calculation failed."
+                "Expected target net profit does not exceed "
+                "the configured minimum after costs and slippage."
             ],
             "Cost Result": cost_result,
+            "Cost Scenarios": cost_scenarios,
+            "Minimum Net Profit": minimum_net_profit,
         }
 
     # ---------------------------------------------------------
@@ -327,7 +400,132 @@ def evaluate_option_entry(
         "Exhaustion Score": exhaustion_score,
         "Opportunity Decision": opportunity_decision,
         "Cost Result": cost_result,
+        "Cost Scenarios": cost_scenarios,
+        "Minimum Net Profit": round(minimum_net_profit, 2),
+        "Slippage Per Side": slippage_per_side,
         "Risk Result": risk_result,
         "Entry Gate Result": entry_gate_result,
         "Reasons": final_reasons,
+    }
+
+# ---------------------------------------------------------
+# OPTION COST SCENARIO EVALUATION V2
+# ---------------------------------------------------------
+
+def evaluate_option_trade_cost_scenarios(
+    entry_price,
+    stop_loss_price,
+    target_price,
+    quantity,
+    slippage_per_side=0.0,
+):
+    """
+    Evaluate target and stop-loss outcomes independently.
+
+    Slippage is expressed in rupees per option unit per side.
+    Both entry and exit prices are adjusted conservatively.
+
+    No orders are placed.
+    """
+
+    try:
+        entry_price = float(entry_price)
+        stop_loss_price = float(stop_loss_price)
+        target_price = float(target_price)
+        quantity_value = float(quantity)
+        slippage_per_side = float(slippage_per_side)
+
+    except (TypeError, ValueError):
+        return {
+            "Status": "INVALID",
+            "Reasons": ["Scenario inputs must be numeric."],
+        }
+
+    if not all(math.isfinite(value) for value in (
+        entry_price,
+        stop_loss_price,
+        target_price,
+        quantity_value,
+        slippage_per_side,
+    )):
+        return {
+            "Status": "INVALID",
+            "Reasons": ["All scenario inputs must be finite numbers."],
+        }
+
+    if (
+        entry_price <= 0
+        or stop_loss_price <= 0
+        or target_price <= 0
+        or quantity_value <= 0
+        or not quantity_value.is_integer()
+        or slippage_per_side < 0
+    ):
+        return {
+            "Status": "INVALID",
+            "Reasons": ["Invalid price, quantity or slippage input."],
+        }
+
+    if not stop_loss_price < entry_price < target_price:
+        return {
+            "Status": "INVALID",
+            "Reasons": [
+                "Expected stop loss < entry price < target price."
+            ],
+        }
+
+    quantity = int(quantity_value)
+
+    adjusted_entry = entry_price + slippage_per_side
+
+    adjusted_target_exit = target_price - slippage_per_side
+    adjusted_stop_exit = stop_loss_price - slippage_per_side
+
+    if adjusted_target_exit <= 0 or adjusted_stop_exit <= 0:
+        return {
+            "Status": "INVALID",
+            "Reasons": ["Slippage makes an adjusted exit price invalid."],
+        }
+
+    target_result = calculate_intraday_cost(
+        instrument_type="options",
+        buy_price=adjusted_entry,
+        sell_price=adjusted_target_exit,
+        quantity=quantity,
+        exchange="NSE",
+    )
+
+    stop_result = calculate_intraday_cost(
+        instrument_type="options",
+        buy_price=adjusted_entry,
+        sell_price=adjusted_stop_exit,
+        quantity=quantity,
+        exchange="NSE",
+    )
+
+    if target_result.get("Status") in ("INVALID", "UNSUPPORTED"):
+        return {
+            "Status": "ERROR",
+            "Reasons": ["Target scenario cost calculation failed."],
+            "Target Scenario": target_result,
+        }
+
+    if stop_result.get("Status") in ("INVALID", "UNSUPPORTED"):
+        return {
+            "Status": "ERROR",
+            "Reasons": ["Stop-loss scenario cost calculation failed."],
+            "Stop Loss Scenario": stop_result,
+        }
+
+    return {
+        "Status": "READY",
+        "Slippage Per Side": slippage_per_side,
+        "Adjusted Entry Price": round(adjusted_entry, 4),
+        "Adjusted Target Exit": round(adjusted_target_exit, 4),
+        "Adjusted Stop Exit": round(adjusted_stop_exit, 4),
+        "Target Scenario": target_result,
+        "Stop Loss Scenario": stop_result,
+        "Reasons": [
+            "Target and stop-loss costs calculated independently."
+        ],
     }

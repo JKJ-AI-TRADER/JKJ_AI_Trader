@@ -355,3 +355,106 @@ print()
 print("=" * 55)
 print("JKJ OPTION ENTRY BRIDGE V8 TEST COMPLETE")
 print("=" * 55)
+# ---------------------------------------------------------
+# TEST 11 — MINIMUM NET PROFIT GATE
+# ---------------------------------------------------------
+
+print()
+print("TEST 11 — MINIMUM NET PROFIT GATE")
+print("-" * 55)
+
+base_args = dict(
+    opportunity_result=normal_opportunity(),
+    momentum_result=strong_momentum(score=82),
+    option_type="CE",
+    entry_price=100.0,
+    stop_loss_price=99.0,
+    target_price=110.0,
+    quantity=75,
+)
+
+result = evaluate_option_entry(
+    **base_args,
+    minimum_net_profit=100000.0,
+)
+
+assert result["Decision"] == "NO TRADE"
+assert "Minimum Net Profit" in result
+print("PASS — insufficient projected net profit rejected")
+
+
+# ---------------------------------------------------------
+# TEST 12 — MINIMUM NET PROFIT INPUT VALIDATION
+# ---------------------------------------------------------
+
+print()
+print("TEST 12 — MINIMUM NET PROFIT INPUT VALIDATION")
+print("-" * 55)
+
+for invalid_minimum in (-1, float("nan"), float("inf"), "invalid"):
+    result = evaluate_option_entry(
+        **base_args,
+        minimum_net_profit=invalid_minimum,
+    )
+    assert result["Status"] == "INVALID"
+    assert result["Decision"] == "NO TRADE"
+
+print("PASS — invalid minimum net profit rejected")
+
+
+# ---------------------------------------------------------
+# TEST 13 — NON-FINITE PRICE AND QUANTITY INPUTS
+# ---------------------------------------------------------
+
+print()
+print("TEST 13 — NON-FINITE PRICE AND QUANTITY INPUTS")
+print("-" * 55)
+
+for field, invalid_value in (
+    ("entry_price", float("nan")),
+    ("entry_price", float("inf")),
+    ("stop_loss_price", float("nan")),
+    ("target_price", float("inf")),
+    ("quantity", float("nan")),
+    ("quantity", float("inf")),
+):
+    test_args = dict(base_args)
+    test_args[field] = invalid_value
+
+    result = evaluate_option_entry(**test_args)
+
+    assert result["Status"] == "INVALID", (
+        f"{field} accepted invalid value {invalid_value}"
+    )
+
+print("PASS — non-finite prices and quantities rejected")
+
+
+# ---------------------------------------------------------
+# TEST 14 — SLIPPAGE INPUT VALIDATION
+# ---------------------------------------------------------
+
+print()
+print("TEST 14 — SLIPPAGE INPUT VALIDATION")
+print("-" * 55)
+
+for invalid_slippage in (
+    -0.01,
+    float("nan"),
+    float("inf"),
+    "invalid",
+):
+    result = evaluate_option_entry(
+        **base_args,
+        slippage_per_side=invalid_slippage,
+    )
+
+    assert result["Decision"] == "NO TRADE"
+
+print("PASS — invalid slippage cannot qualify a trade")
+
+
+print()
+print("=" * 55)
+print("NEW COST AND INPUT VALIDATION TESTS COMPLETE")
+print("=" * 55)

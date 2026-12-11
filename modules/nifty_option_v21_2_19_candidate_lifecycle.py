@@ -29,6 +29,9 @@ Safety:
 from __future__ import annotations
 
 import math
+from modules.nifty_option_v21_2_movement_quality import (
+    evaluate_movement_quality,
+)
 from typing import Any, Dict, List
 
 
@@ -425,7 +428,19 @@ def update_candidate_lifecycle(
             recovery_duration = 0
 
         snapshot = {
+            # Preserve validated broker contract identity in every snapshot.
+            "Trading Symbol": record.get("Trading Symbol"),
+            "Underlying": record.get("Underlying"),
+            "Exchange": record.get("Exchange"),
+            "Instrument Token": record.get("Instrument Token"),
+            "Expiry": record.get("Expiry"),
+            "Strike": record.get("Strike"),
+            "Option Type": record.get("Option Type"),
+
             "Recent Movement %": movement.get("Recent Movement %"),
+            "Movement Since 9:15 %": movement.get(
+                "Movement Since 9:15 %"
+            ),
             "Latest Velocity %/sec": movement.get(
                 "Latest Velocity %/sec"
             ),
@@ -433,6 +448,7 @@ def update_candidate_lifecycle(
                 "Latest Acceleration %/sec2"
             ),
             "Movement State": movement.get("Movement State"),
+            "Current Price": latest_price,
             "Latest Price": latest_price,
             "Observation Count": movement.get("Observation Count"),
 
@@ -454,6 +470,35 @@ def update_candidate_lifecycle(
         }
 
         record["Observations"].append(snapshot)
+
+        # ---------------------------------------------------------
+        # V21.2 MOVEMENT QUALITY
+        # ---------------------------------------------------------
+        # Evaluate the accumulated observation history without
+        # changing the existing lifecycle state machine.
+        movement_quality = evaluate_movement_quality(
+            record["Observations"]
+        )
+
+        snapshot["Movement Quality"] = movement_quality
+        snapshot["Movement Quality Status"] = movement_quality.get(
+            "Status"
+        )
+        snapshot["Movement Quality Developing Move"] = (
+            movement_quality.get("Developing Move")
+        )
+        snapshot["Movement Quality Potential Reversal"] = (
+            movement_quality.get("Potential Reversal")
+        )
+        snapshot["Movement Quality Latest Change %"] = (
+            movement_quality.get("Latest Change %")
+        )
+        snapshot["Movement Quality Previous Change %"] = (
+            movement_quality.get("Previous Change %")
+        )
+        snapshot["Movement Quality Pullback Ratio"] = (
+            movement_quality.get("Latest Pullback Ratio")
+        )
 
         previous_state = record.get(
             "Last Valid State",

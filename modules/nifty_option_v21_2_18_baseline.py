@@ -102,10 +102,90 @@ def _get_current_expiry(
     return expiries[0] if expiries else None
 
 
+def _build_nifty_multi_expiry_universe(
+    instruments: List[Dict[str, Any]],
+    nifty_spot: float,
+    expiry_count: int = 6,
+    strikes_each_side: int = 15,
+    exchange: str = "NFO",
+):
+    """Build a nearby-strike NIFTY option universe across multiple expiries."""
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+    expiries = sorted(
+        {
+            item.get("expiry")
+            for item in instruments
+            if isinstance(item, dict)
+            and item.get("name") == "NIFTY"
+            and item.get("exchange", exchange) == exchange
+            and item.get("instrument_type") in ("CE", "PE")
+            and item.get("expiry") is not None
+            and item.get("expiry") >= today
+        }
+    )[:expiry_count]
+
+    universe = []
+
+    for expiry in expiries:
+        option_rows = [
+            item
+            for item in instruments
+            if isinstance(item, dict)
+            and item.get("name") == "NIFTY"
+            and item.get("exchange", exchange) == exchange
+            and item.get("expiry") == expiry
+            and item.get("instrument_type") in ("CE", "PE")
+        ]
+
+        strikes = sorted(
+            {
+                float(item["strike"])
+                for item in option_rows
+                if item.get("strike") is not None
+            }
+        )
+
+        if not strikes:
+            continue
+
+        atm_index = min(
+            range(len(strikes)),
+            key=lambda i: abs(strikes[i] - nifty_spot),
+        )
+
+        low = max(0, atm_index - strikes_each_side)
+        high = min(
+            len(strikes),
+            atm_index + strikes_each_side + 1,
+        )
+
+        selected_strikes = set(strikes[low:high])
+
+        expiry_universe = [
+            item
+            for item in option_rows
+            if float(item.get("strike", 0)) in selected_strikes
+            and item.get("tradingsymbol")
+        ]
+
+        expiry_universe.sort(
+            key=lambda item: (
+                float(item.get("strike", 0)),
+                item.get("instrument_type", ""),
+            )
+        )
+
+        universe.extend(expiry_universe)
+
+    return expiries, universe
+
+
+
 def _build_option_universe(
     instruments: List[Dict[str, Any]],
     nifty_spot: float,
-    strikes_each_side: int = 10,
+    strikes_each_side: int = 15,
     underlying: str = "NIFTY",
     exchange: str = "NFO",
 ):
@@ -189,7 +269,7 @@ def _get_previous_close(
 
 def capture_915_baseline(
     kite,
-    strikes_each_side: int = 10,
+    strikes_each_side: int = 15,
     instruments=None,
 ) -> Dict[str, Any]:
     """
@@ -373,13 +453,23 @@ def capture_915_baseline(
                 }
             continue
 
-        expiry, universe = _build_option_universe(
-            index_instruments,
-            index_spot,
-            strikes_each_side,
-            underlying=underlying,
-            exchange=exchange,
-        )
+        if underlying == "NIFTY":
+            expiries, universe = _build_nifty_multi_expiry_universe(
+                index_instruments,
+                index_spot,
+                expiry_count=6,
+                strikes_each_side=strikes_each_side,
+                exchange=exchange,
+            )
+            expiry = expiries[0] if expiries else None
+        else:
+            expiry, universe = _build_option_universe(
+                index_instruments,
+                index_spot,
+                strikes_each_side,
+                underlying=underlying,
+                exchange=exchange,
+            )
 
         if not universe:
             index_data[underlying] = {
@@ -442,9 +532,12 @@ def capture_915_baseline(
     quote_fallback_used = False
 
     try:
-        quote_data = kite.quote(quote_symbols)
-        if not isinstance(quote_data, dict):
-            quote_data = {}
+        quote_data = {}
+        for start in range(0, len(quote_symbols), 100):
+            batch = quote_symbols[start:start + 100]
+            batch_data = kite.quote(batch)
+            if isinstance(batch_data, dict):
+                quote_data.update(batch_data)
     except Exception as combined_error:
         # Preserve the existing safety principle: a failed combined request
         # must not discard an independently valid NIFTY baseline.
@@ -457,9 +550,12 @@ def capture_915_baseline(
         quote_fallback_used = True
 
         try:
-            quote_data = kite.quote(nifty_symbols)
-            if not isinstance(quote_data, dict):
-                quote_data = {}
+            quote_data = {}
+            for start in range(0, len(nifty_symbols), 100):
+                batch = nifty_symbols[start:start + 100]
+                batch_data = kite.quote(batch)
+                if isinstance(batch_data, dict):
+                    quote_data.update(batch_data)
         except Exception as nifty_quote_error:
             return {
                 "Status": "BASELINE_OPTION_QUOTES_UNAVAILABLE",

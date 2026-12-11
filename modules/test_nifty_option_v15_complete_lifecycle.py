@@ -18,6 +18,8 @@ from modules.nifty_option_paper_position_lifecycle import (
 from modules.nifty_option_target_progression import (
     evaluate_target_progression,
 )
+import uuid
+
 from modules.nifty_option_target_slicing_bridge import (
     evaluate_target_slicing,
 )
@@ -60,7 +62,7 @@ def make_target_data():
 result = create_qualified_paper_trade(
     exit_qualification=make_exit_qualification(),
     quantity=75,
-    trade_id="JKJ-V15-E2E-001",
+    trade_id=f"JKJ-V15-E2E-{uuid.uuid4().hex[:12].upper()}",
     entry_time="2026-09-17 15:15:00",
 )
 

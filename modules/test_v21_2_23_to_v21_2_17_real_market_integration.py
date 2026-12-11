@@ -38,6 +38,7 @@ from modules.nifty_option_v21_2_23_4_discovery_to_lifecycle_adapter import (
 
 from modules.nifty_option_v21_2_20_candidate_qualification import (
     qualify_candidates,
+    print_qualification_summary,
 )
 
 from modules.nifty_option_v21_2_22_b_candidate_refresh_v2 import (
@@ -62,6 +63,10 @@ from modules.nifty_option_v21_2_15_momentum_bridge import (
 
 from modules.nifty_option_v21_2_22_c_evidence_reconciliation import (
     reconcile_candidates,
+)
+
+from modules.nifty_option_v21_2_26_real_market_quality import (
+    evaluate_b2_market_quality,
 )
 
 from modules.nifty_option_v21_2_22_d_final_evidence_gate import (
@@ -362,6 +367,10 @@ def main():
     print("Qualified Candidates:", len(qualified))
 
     if not qualified:
+        print_qualification_summary(
+            qualification_result
+        )
+
         return stop(
             "NO_QUALIFIED_CANDIDATES",
             Lifecycle_Result=lifecycle_result,
@@ -521,8 +530,46 @@ def main():
     print()
     print("STEP 14 — D Final Evidence Gate")
 
+    market_quality_result = evaluate_b2_market_quality(
+        detailed_evidence=detailed_evidence,
+        capital_allocation=25_000.0,
+    )
+
+    if not isinstance(market_quality_result, dict):
+        return stop(
+            "MARKET_QUALITY_RESULT_INVALID",
+            Market_Quality=market_quality_result,
+        )
+
+    if market_quality_result.get("Status") != (
+        "B2_MARKET_QUALITY_COMPLETE"
+    ):
+        return stop(
+            "MARKET_QUALITY_NOT_COMPLETE",
+            Market_Quality=market_quality_result,
+        )
+
+    if (
+        market_quality_result.get("Live Order") is not False
+        or market_quality_result.get("Paper Trade") is not False
+    ):
+        return stop(
+            "MARKET_QUALITY_SAFETY_CHECK_FAILED",
+            Market_Quality=market_quality_result,
+        )
+
+    print(
+        "V21.2.26 Market Quality:",
+        market_quality_result.get("Status"),
+    )
+    print(
+        "Market Quality Candidate Count:",
+        market_quality_result.get("Candidate Count"),
+    )
+
     final_gate_result = evaluate_final_evidence_gate(
-        reconciliation_result
+        reconciliation_result,
+        market_quality_result,
     )
 
     if final_gate_result.get("Status") != (

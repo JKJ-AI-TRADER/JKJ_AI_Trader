@@ -9,3 +9,11 @@ __pycache__/
 
 # JKJ AI Trader generated daily baseline files
 .jkj_v21_2_18_915_baseline_*.json
+
+# Protect all Zerodha authentication tokens and session backups
+.kite_session*
+.kite_request_token*
+
+# Keep local trading databases out of source control
+database/*.sqlite3
+database/*.db

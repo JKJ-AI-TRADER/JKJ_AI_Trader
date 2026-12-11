@@ -6,6 +6,7 @@ from io import StringIO
 
 from modules.nifty_option_v21_2_19_persistent_observer import (
     _build_observation_result,
+    _summarize_universe_by_underlying,
     _get_session_movers,
     _print_session_movers,
     _build_index_universe,
@@ -30,6 +31,11 @@ def option_row(
         "expiry": expiry,
         "instrument_type": instrument_type,
         "tradingsymbol": symbol,
+        "instrument_token": (
+            expiry.toordinal() * 100000
+            + int(strike) * 10
+            + (1 if instrument_type == "CE" else 2)
+        ),
     }
 
 
@@ -231,6 +237,71 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
         self.assertEqual(
             metadata["SENSEX"]["Exchange"],
             "BFO",
+        )
+
+    def test_nifty_multi_expiry_universe_uses_six_expiry_selector(self):
+        kite = Mock()
+
+        first_expiry = date(2099, 12, 31)
+        second_expiry = date(2100, 1, 7)
+
+        nifty_instruments = []
+        for expiry, suffix in (
+            (first_expiry, "A"),
+            (second_expiry, "B"),
+        ):
+            nifty_instruments.extend([
+                option_row(
+                    "NIFTY", "NFO", 24900,
+                    expiry, "CE", f"NIFTY24900CE{suffix}",
+                ),
+                option_row(
+                    "NIFTY", "NFO", 24900,
+                    expiry, "PE", f"NIFTY24900PE{suffix}",
+                ),
+            ])
+
+        kite.instruments.side_effect = [
+            nifty_instruments,
+            [],
+            [],
+            [],
+        ]
+
+        kite.ltp.side_effect = [
+            {"NSE:NIFTY 50": {"last_price": 24900}},
+            {"NSE:NIFTY BANK": {"last_price": 56000}},
+            {"NSE:NIFTY FIN SERVICE": {"last_price": 26000}},
+            {"BSE:SENSEX": {"last_price": 82100}},
+        ]
+
+        universe, metadata = _build_multi_index_universe(kite, 0)
+
+        nifty = [
+            item for item in universe
+            if item["Underlying"] == "NIFTY"
+        ]
+
+        self.assertEqual(len(nifty), 4)
+        self.assertEqual(
+            {item["expiry"] for item in nifty},
+            {first_expiry, second_expiry},
+        )
+        self.assertEqual(
+            {item["Exchange"] for item in nifty},
+            {"NFO"},
+        )
+        self.assertTrue(
+            all(
+                isinstance(item["instrument_token"], int)
+                and item["instrument_token"] > 0
+                for item in nifty
+            )
+        )
+        self.assertEqual(metadata["NIFTY"]["Expiry Count"], 2)
+        self.assertEqual(
+            metadata["NIFTY"]["Expiries"],
+            [str(first_expiry), str(second_expiry)],
         )
 
     def test_sensex_instrument_failure_preserves_nifty_universe(self):
@@ -450,6 +521,53 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
         self.assertEqual(result["Baseline Source"], "GENUINE_915")
         self.assertNotIn("Session Start Price", result)
 
+    def test_two_expiries_receive_their_own_genuine_baseline_prices(self):
+        baseline = {
+            "Baseline": [
+                {
+                    "Trading Symbol": "NIFTYTEST24900CE",
+                    "9:15 Price": 100.0,
+                },
+                {
+                    "Trading Symbol": "NIFTYTEST24900CE_NEXT",
+                    "9:15 Price": 125.0,
+                },
+            ]
+        }
+
+        first = _build_observation_result(
+            {
+                "tradingsymbol": "NIFTYTEST24900CE",
+                "instrument_token": 12345,
+                "Underlying": "NIFTY",
+                "Exchange": "NFO",
+                "instrument_type": "CE",
+                "strike": 24900,
+                "expiry": date(2026, 12, 8),
+            },
+            {"last_price": 110.0},
+            baseline,
+        )
+
+        second = _build_observation_result(
+            {
+                "tradingsymbol": "NIFTYTEST24900CE_NEXT",
+                "instrument_token": 12346,
+                "Underlying": "NIFTY",
+                "Exchange": "NFO",
+                "instrument_type": "CE",
+                "strike": 24900,
+                "expiry": date(2026, 12, 15),
+            },
+            {"last_price": 135.0},
+            baseline,
+        )
+
+        self.assertEqual(first["9:15 Price"], 100.0)
+        self.assertEqual(second["9:15 Price"], 125.0)
+        self.assertEqual(first["Baseline Source"], "GENUINE_915")
+        self.assertEqual(second["Baseline Source"], "GENUINE_915")
+
     def test_sensex_baseline_record_can_be_matched(self):
         symbol = "SENSEXTEST82100PE"
         instrument = {
@@ -595,6 +713,37 @@ class TestV21219MultiIndexObserver(unittest.TestCase):
         self.assertNotIn("NOBASELINE", printed)
         self.assertNotIn("NEGATIVESESSION", printed)
 
+
+    def test_universe_summary_includes_all_four_indices(self):
+        metadata = {
+            "NIFTY": {"Universe Count": 252},
+            "BANKNIFTY": {"Universe Count": 42},
+            "FINNIFTY": {"Universe Count": 42},
+            "SENSEX": {"Universe Count": 42},
+        }
+
+        summary = _summarize_universe_by_underlying(metadata)
+
+        self.assertEqual(
+            summary,
+            {
+                "NIFTY": 252,
+                "BANKNIFTY": 42,
+                "FINNIFTY": 42,
+                "SENSEX": 42,
+            },
+        )
+
+    def test_universe_summary_defaults_missing_count_to_zero(self):
+        metadata = {
+            "NIFTY": {"Universe Count": 10},
+            "BANKNIFTY": {},
+        }
+
+        self.assertEqual(
+            _summarize_universe_by_underlying(metadata),
+            {"NIFTY": 10, "BANKNIFTY": 0},
+        )
 
     def test_safety_flags_remain_disabled(self):
         import modules.nifty_option_v21_2_19_persistent_observer as observer

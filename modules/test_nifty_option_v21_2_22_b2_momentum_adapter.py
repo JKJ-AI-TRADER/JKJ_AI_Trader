@@ -262,5 +262,44 @@ class B2MomentumAdapterTests(unittest.TestCase):
         self.assertFalse(contract_result["Paper Trade"])
 
 
+    def test_reversal_sequence_preserved_through_momentum_bridge(self):
+        prices = [100.0, 105.0, 110.0, 107.0]
+
+        for observation, price in zip(self.history, prices):
+            observation["Current Price"] = price
+
+        unified = self.build()
+
+        self.assertEqual(unified["Status"], "UNIFIED_OBSERVATION_COMPLETE")
+        self.assertEqual(unified["Observation Count"], 4)
+        self.assertEqual(unified["Movement Intervals"], 3)
+
+        identity = (
+            self.symbol,
+            "NIFTY",
+            "2026-11-03",
+            25000.0,
+            "CE",
+        )
+
+        converted = unified["Observations By Contract"][identity]
+        self.assertEqual(
+            [item["Last Price"] for item in converted],
+            prices,
+        )
+
+        result = evaluate_unified_observation_momentum(unified)
+
+        self.assertEqual(result["Status"], "UNIFIED_MOMENTUM_COMPLETE")
+        self.assertEqual(result["Observation Count"], 4)
+        self.assertEqual(result["Movement Intervals"], 3)
+        self.assertEqual(result["Contract Count"], 1)
+        self.assertEqual(len(result["Results"]), 1)
+
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+        self.assertFalse(result["New Market Observations"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,11 +22,11 @@ This module does NOT:
 Wisdom Before Wealth.
 """
 
-from nifty_option_v20_1_v17_6_integration import (
+from modules.nifty_option_v20_1_v17_6_integration import (
     integrate_v20_1_to_v17_6,
 )
 
-from nifty_option_v17_7_multi_candidate_quantity_reconciliation import (
+from modules.nifty_option_v17_7_multi_candidate_quantity_reconciliation import (
     reconcile_multi_candidate_quantities,
 )
 

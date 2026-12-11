@@ -20,6 +20,8 @@ import math
 from datetime import date, datetime
 from typing import Any, Dict
 
+from modules.nifty_option_capital_policy import DEFAULT_CAPITAL_ALLOCATION
+
 from modules.jkj_multi_index_config import (
     expected_exchange,
     is_supported_underlying,
@@ -253,10 +255,77 @@ def _gate_rejected(reason):
     }
 
 
+
+def _evaluate_market_quality(candidate, quality_record):
+    """Validate matching V21.2.26 quality and whole-lot affordability."""
+
+    if not isinstance(quality_record, dict):
+        return False, ["Market Quality Record Missing"]
+
+    candidate_identity = _normalise_contract_identity(candidate)
+    quality_identity = _normalise_contract_identity(quality_record)
+
+    checks = {
+        "Market Quality Identity Match": (
+            candidate_identity is not None
+            and quality_identity == candidate_identity
+        ),
+        "Market Quality Status": quality_record.get("Market Quality")
+        in {"PRACTICALLY_SUPPORTED", "VOLUME_SUPPORTED"},
+        "Capital Feasible": quality_record.get("Capital Feasible") is True,
+    }
+
+    price = _number(quality_record.get("Current Price"))
+    volume = _number(quality_record.get("Volume"))
+    open_interest = _number(quality_record.get("Open Interest"))
+    lot_size = quality_record.get("Lot Size")
+    lot_cost = _number(quality_record.get("Lot Cost"))
+    allocation = _number(quality_record.get("Capital Allocation"))
+
+    valid_lot_size = (
+        isinstance(lot_size, int)
+        and not isinstance(lot_size, bool)
+        and lot_size > 0
+    )
+
+    checks["Positive Finite Price"] = price is not None and price > 0
+    checks["Positive Volume"] = volume is not None and volume > 0
+    checks["Valid Open Interest"] = (
+        open_interest is not None and open_interest >= 0
+    )
+    checks["Positive Integer Lot Size"] = valid_lot_size
+    checks["Valid Lot Cost"] = (
+        lot_cost is not None
+        and price is not None
+        and valid_lot_size
+        and math.isclose(
+            lot_cost,
+            price * lot_size,
+            rel_tol=1e-9,
+            abs_tol=0.01,
+        )
+    )
+    checks["Capital Allocation Limit"] = (
+        allocation is not None
+        and allocation > 0
+        and allocation <= DEFAULT_CAPITAL_ALLOCATION
+    )
+    checks["Whole Lot Affordable"] = (
+        lot_cost is not None
+        and allocation is not None
+        and lot_cost <= allocation
+        and lot_cost <= DEFAULT_CAPITAL_ALLOCATION
+    )
+
+    failed = [name for name, passed in checks.items() if not passed]
+    return not failed, failed
+
+
 def evaluate_final_evidence_gate(
     reconciliation_result: Dict[str, Any],
+    market_quality_result: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Evaluate all candidates from a validated C-layer reconciliation."""
+    """Evaluate reconciled candidates with mandatory V21.2.26 quality."""
 
     if not isinstance(reconciliation_result, dict):
         return _gate_rejected("Reconciliation result must be a dictionary.")
@@ -270,6 +339,18 @@ def evaluate_final_evidence_gate(
     ):
         return _gate_rejected("Upstream safety flags are not explicitly disabled.")
 
+    if not isinstance(market_quality_result, dict):
+        return _gate_rejected("Market-quality result is required.")
+
+    if market_quality_result.get("Status") != "B2_MARKET_QUALITY_COMPLETE":
+        return _gate_rejected("Market-quality evaluation is not complete.")
+
+    if (
+        market_quality_result.get("Live Order") is not False
+        or market_quality_result.get("Paper Trade") is not False
+    ):
+        return _gate_rejected("Market-quality safety flags are not explicitly disabled.")
+
     candidates = reconciliation_result.get("Candidates")
     if not isinstance(candidates, list) or not candidates:
         return _gate_rejected("Candidates must be a non-empty list.")
@@ -282,8 +363,24 @@ def evaluate_final_evidence_gate(
     ):
         return _gate_rejected("Candidate Count does not match the candidate list.")
 
+    quality_records = market_quality_result.get("Candidates")
+    quality_count = market_quality_result.get("Candidate Count")
+
+    if not isinstance(quality_records, list):
+        return _gate_rejected("Market-quality Candidates must be a list.")
+
+    if (
+        not isinstance(quality_count, int)
+        or isinstance(quality_count, bool)
+        or quality_count != len(quality_records)
+    ):
+        return _gate_rejected("Market-quality Candidate Count mismatch.")
+
     if any(not isinstance(candidate, dict) for candidate in candidates):
         return _gate_rejected("A candidate record is malformed.")
+
+    if any(not isinstance(record, dict) for record in quality_records):
+        return _gate_rejected("A market-quality record is malformed.")
 
     symbols = [candidate.get("Trading Symbol") for candidate in candidates]
     if any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
@@ -292,11 +389,50 @@ def evaluate_final_evidence_gate(
     if len(symbols) != len(set(symbols)):
         return _gate_rejected("Duplicate candidate symbols were supplied.")
 
+    quality_by_symbol = {}
+    for record in quality_records:
+        symbol = record.get("Trading Symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            return _gate_rejected("A market-quality record has an invalid Trading Symbol.")
+        if symbol in quality_by_symbol:
+            return _gate_rejected("Duplicate market-quality symbols were supplied.")
+        quality_by_symbol[symbol] = record
+
+    if set(quality_by_symbol) != set(symbols):
+        return _gate_rejected(
+            "Market-quality symbols do not exactly match reconciled candidates."
+        )
+
     accepted = []
     rejected = []
 
     for candidate in candidates:
         result = evaluate_final_evidence(candidate)
+
+        quality_record = quality_by_symbol.get(candidate.get("Trading Symbol"))
+        quality_passed, quality_failed = _evaluate_market_quality(
+            candidate,
+            quality_record,
+        )
+
+        result["Market Quality"] = (
+            quality_record.get("Market Quality")
+            if isinstance(quality_record, dict)
+            else None
+        )
+        result["Market Quality Checks"] = (
+            quality_failed if quality_failed else ["ALL_PASSED"]
+        )
+
+        if not quality_passed:
+            result["Failed Checks"] = (
+                result.get("Failed Checks", []) + quality_failed
+            )
+            result["Status"] = "FINAL_EVIDENCE_REJECTED"
+            result["Reason"] = (
+                "Market-quality or whole-lot affordability validation failed."
+            )
+
         if result["Status"] == "FINAL_EVIDENCE_ACCEPTED":
             accepted.append(result)
         else:

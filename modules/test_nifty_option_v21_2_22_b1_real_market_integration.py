@@ -442,6 +442,110 @@ def main():
         ),
     )
 
+    print()
+    print("=" * 78)
+    print("V21.2.16 ACTUAL DECISION FIELDS — REAL MARKET")
+    print("=" * 78)
+
+    decision_results = decision_result.get("Results", [])
+
+    for index, item in enumerate(decision_results, start=1):
+        print()
+        print(f"--- DECISION CANDIDATE {index} ---")
+        print("Status:", item.get("Status"))
+        print("Trading Symbol:", item.get("Trading Symbol"))
+        print("Stage:", item.get("Stage"))
+        print("Reason:", item.get("Reason"))
+
+        # Successful V21.2.16 results expose decision fields
+        # directly. Rejected results preserve them inside the
+        # Decision_Context / Entry_Qualification structures.
+        decision_context = item.get("Decision_Context", {})
+        entry_qualification = item.get(
+            "Entry_Qualification",
+            {},
+        )
+
+        print(
+            "Momentum Confirmation:",
+            item.get(
+                "Momentum Confirmation",
+                decision_context.get(
+                    "Momentum Confirmation"
+                ),
+            ),
+        )
+        print(
+            "Momentum Context:",
+            item.get(
+                "Momentum Context",
+                decision_context.get(
+                    "Momentum Context"
+                ),
+            ),
+        )
+        print(
+            "Opportunity Classification:",
+            item.get(
+                "Opportunity Classification",
+                decision_context.get(
+                    "Opportunity Classification"
+                ),
+            ),
+        )
+        print(
+            "Opportunity Strength:",
+            item.get(
+                "Opportunity Strength",
+                decision_context.get(
+                    "Opportunity Strength"
+                ),
+            ),
+        )
+        print(
+            "Risk Classification:",
+            item.get(
+                "Risk Classification",
+                decision_context.get(
+                    "Risk Classification"
+                ),
+            ),
+        )
+        print(
+            "Trade Quality:",
+            item.get(
+                "Trade Quality",
+                decision_context.get(
+                    "Trade Quality"
+                ),
+            ),
+        )
+        print(
+            "Entry Qualification:",
+            item.get(
+                "Entry Qualification",
+                entry_qualification.get(
+                    "Entry Qualification"
+                ),
+            ),
+        )
+
+        if decision_context:
+            print(
+                "Decision Context Status:",
+                decision_context.get("Status"),
+            )
+
+        if entry_qualification:
+            print(
+                "Entry Qualification Status:",
+                entry_qualification.get("Status"),
+            )
+            print(
+                "Entry Qualification Reason:",
+                entry_qualification.get("Reason"),
+            )
+
     # ------------------------------------------------------------
     # CONTRACT RESULTS
     # ------------------------------------------------------------

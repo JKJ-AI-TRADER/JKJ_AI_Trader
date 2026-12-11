@@ -8,7 +8,7 @@ No broker connection.
 No real trading.
 """
 
-from intraday_exit_engine import evaluate_intraday_exit
+from modules.intraday_exit_engine import evaluate_intraday_exit
 
 
 def test_stop_loss():

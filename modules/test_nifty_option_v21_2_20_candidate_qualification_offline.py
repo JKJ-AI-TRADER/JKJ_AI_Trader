@@ -27,6 +27,7 @@ def make_lifecycle(**overrides):
             "Recent Movement %": 1.20,
             "Latest Velocity %/sec": 0.10,
             "Latest Acceleration %/sec2": 0.01,
+            "Movement Since 9:15 %": 8.50,
             "Latest Price": 100.0,
             "Observation Count": 4,
             "Movement State": "ACCELERATING",
@@ -107,6 +108,93 @@ class TestV2120QualificationIdentity(unittest.TestCase):
                     result["Qualification"],
                     "NOT_QUALIFIED",
                 )
+
+    def test_invalid_numeric_momentum_evidence_is_rejected(self):
+        invalid_values = (True, float("nan"), float("inf"), float("-inf"))
+
+        for field in (
+            "Recent Movement %",
+            "Latest Velocity %/sec",
+            "Latest Acceleration %/sec2",
+        ):
+            for invalid_value in invalid_values:
+                with self.subTest(field=field, value=invalid_value):
+                    record = make_lifecycle()
+                    record["Latest"][field] = invalid_value
+
+                    result = qualify_candidate(record)
+
+                    self.assertEqual(
+                        result["Qualification"],
+                        "NOT_QUALIFIED",
+                    )
+
+    def test_invalid_optional_numeric_evidence_becomes_none(self):
+        fields = (
+            "Movement Since 9:15 %",
+            "Latest Price",
+            "Movement Quality Latest Change %",
+        )
+        invalid_values = (True, float("nan"), float("inf"), float("-inf"))
+
+        for field in fields:
+            for invalid_value in invalid_values:
+                with self.subTest(field=field, value=invalid_value):
+                    record = make_lifecycle()
+                    record["Latest"][field] = invalid_value
+
+                    result = qualify_candidate(record)
+
+                    self.assertIsNone(result[field])
+
+    def test_session_movement_evidence_is_preserved(self):
+        result = qualify_candidate(make_lifecycle())
+
+        self.assertEqual(
+            result["Movement Since 9:15 %"],
+            8.50,
+        )
+
+    def test_movement_quality_evidence_is_exposed_without_override(self):
+        record = make_lifecycle()
+        record["Latest"].update({
+            "Movement Quality": {
+                "Status": "PULLBACK_AFTER_UP",
+                "Developing Move": True,
+                "Potential Reversal": False,
+                "Latest Change %": -0.10,
+                "Previous Change %": 1.20,
+                "Latest Pullback Ratio": 0.0833,
+                "V12.6 Confirmation Override": False,
+            },
+            "Movement Quality Status": "PULLBACK_AFTER_UP",
+            "Movement Quality Developing Move": True,
+            "Movement Quality Potential Reversal": False,
+            "Movement Quality Latest Change %": -0.10,
+            "Movement Quality Previous Change %": 1.20,
+            "Movement Quality Pullback Ratio": 0.0833,
+        })
+
+        result = qualify_candidate(record)
+
+        self.assertEqual(
+            result["Qualification"],
+            "STRONG_DEVELOPING_CANDIDATE",
+        )
+        self.assertEqual(
+            result["Movement Quality Status"],
+            "PULLBACK_AFTER_UP",
+        )
+        self.assertTrue(
+            result["Movement Quality Developing Move"],
+        )
+        self.assertFalse(
+            result["Movement Quality Potential Reversal"],
+        )
+        self.assertAlmostEqual(
+            result["Movement Quality Pullback Ratio"],
+            0.0833,
+        )
 
     def test_execution_flags_remain_disabled(self):
         result = qualify_candidate(make_lifecycle())

@@ -65,6 +65,7 @@ def adapt_zerodha_option_quote(
     underlying_exchange = {
         "NIFTY": "NFO",
         "BANKNIFTY": "NFO",
+        "FINNIFTY": "NFO",
         "SENSEX": "BFO",
     }
 

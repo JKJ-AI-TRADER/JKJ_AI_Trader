@@ -143,5 +143,75 @@ class UnderlyingConfirmationIntegrityTests(unittest.TestCase):
         )
 
 
+    def test_ce_rejected_when_nifty_falls(self):
+        result = evaluate_underlying_confirmation({
+            "Trading Symbol": "TESTCE",
+            "Option Type": "CE",
+            "Total Observation Movement %": 1.0,
+            "NIFTY Session Movement %": -0.10,
+        })
+        self.assertEqual(result["Confirmation"], "NOT_CONFIRMED")
+        self.assertEqual(
+            result["Entry Evaluation"],
+            "REJECTED_UNDERLYING_CONFLICT",
+        )
+
+    def test_pe_rejected_when_nifty_rises(self):
+        result = evaluate_underlying_confirmation({
+            "Trading Symbol": "TESTPE",
+            "Option Type": "PE",
+            "Total Observation Movement %": 1.0,
+            "NIFTY Session Movement %": 0.10,
+        })
+        self.assertEqual(result["Confirmation"], "NOT_CONFIRMED")
+        self.assertEqual(
+            result["Entry Evaluation"],
+            "REJECTED_UNDERLYING_CONFLICT",
+        )
+
+    def test_exact_nifty_threshold_is_accepted(self):
+        from modules import nifty_option_v21_2_23_3_underlying_confirmation as module
+
+        for option_type, nifty_move in (
+            ("CE", module.MIN_NIFTY_MOVE_PCT),
+            ("PE", -module.MIN_NIFTY_MOVE_PCT),
+        ):
+            with self.subTest(option_type=option_type):
+                result = evaluate_underlying_confirmation({
+                    "Trading Symbol": "TEST" + option_type,
+                    "Option Type": option_type,
+                    "Total Observation Movement %": 1.0,
+                    "NIFTY Session Movement %": nifty_move,
+                })
+                self.assertEqual(result["Confirmation"], "CONFIRMED")
+
+    def test_zero_and_negative_option_movement_are_rejected(self):
+        for movement in (0.0, -0.01):
+            with self.subTest(movement=movement):
+                result = evaluate_underlying_confirmation({
+                    "Trading Symbol": "TESTCE",
+                    "Option Type": "CE",
+                    "Total Observation Movement %": movement,
+                    "NIFTY Session Movement %": 0.10,
+                })
+                self.assertEqual(
+                    result["Confirmation"],
+                    "OPTION_MOVEMENT_NOT_POSITIVE",
+                )
+                self.assertEqual(result["Entry Evaluation"], "REJECTED")
+
+    def test_confirmation_remains_pending_evidence(self):
+        result = evaluate_underlying_confirmation({
+            "Trading Symbol": "TESTCE",
+            "Option Type": "CE",
+            "Total Observation Movement %": 1.0,
+            "NIFTY Session Movement %": 0.10,
+        })
+        self.assertEqual(result["Confirmation"], "CONFIRMED")
+        self.assertEqual(result["Entry Evaluation"], "PENDING_EVIDENCE")
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+
 if __name__ == "__main__":
     unittest.main()

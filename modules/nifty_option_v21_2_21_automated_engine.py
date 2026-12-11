@@ -56,6 +56,16 @@ D.1 is an authorization boundary:
 
 from typing import Any, Dict
 
+from modules.nifty_option_v21_2_22_b3_candidate_discovery_diagnostic import (
+    build_discovery_diagnostic,
+    build_b1_selection_audit,
+    print_b1_selection_audit,
+    analyze_discovery_bottleneck,
+)
+from modules.nifty_option_v21_2_22_b2_developing_momentum import (
+    analyze_completed_b2_result,
+)
+
 from modules.nifty_option_contract_identity import (
     normalise_contract_identity,
 )
@@ -65,7 +75,10 @@ from modules.nifty_option_v21_2_21_automatic_paper_selector import (
     DEFAULT_CAPITAL_ALLOCATION,
     list_automatic_paper_candidates,
     validate_fresh_entry_quote,
+    _valid_risk_contract,
 )
+
+from modules.nifty_option_v21_2_27_net_profit_risk_gate import evaluate_net_profit_risk_gate
 
 from modules.jkj_v21_2_21_buyability_scan import scan_buyability
 
@@ -89,6 +102,25 @@ from modules.nifty_option_v21_2_19_persistent_observer import (
 
 from modules.nifty_option_v21_2_20_candidate_qualification import (
     qualify_candidates,
+)
+
+from modules.nifty_option_v21_2_24_progressive_candidate_watch import (
+    create_progressive_watch_store,
+    preserve_progressive_candidates,
+)
+from modules.nifty_option_v21_2_24_progressive_reevaluation import (
+    find_candidates_for_reevaluation,
+)
+from modules.nifty_option_v21_2_26_real_market_quality import (
+    evaluate_b2_market_quality,
+)
+
+from modules.nifty_option_v21_2_24_progressive_b2_bridge import (
+    build_progressive_re_evaluation_selection,
+    build_progressive_re_evaluation_report,
+)
+from modules.nifty_option_v21_2_25_opportunity_timing_bridge import (
+    evaluate_opportunity_timing,
 )
 
 from modules.nifty_option_v21_2_22_b_candidate_refresh_v2 import (
@@ -259,16 +291,17 @@ def _prepare_automatic_paper_trade(
     d1_authorized_b1_result: Dict[str, Any],
     risk_result: Dict[str, Any],
     kite,
+    paper_trade_enabled: bool = False,
 ) -> Dict[str, Any]:
     """
     Prepare one automatic paper-trade handoff without executing it.
 
     Selection is rank-preserving and fail-closed. The selected contract must
     receive a fresh exact-contract quote, pass fresh-entry validation, and
-    produce a whole-lot quantity before a Trade ID is registered.
+    produce a whole-lot quantity before it reaches the final handoff boundary.
 
     The existing _attempt_optional_paper_handoff() remains the final safety
-    boundary and is responsible for the actual paper-trade handoff.
+    boundary for fresh validation, financial approval and ID registration.
     """
     def rejected(status: str, **extra) -> Dict[str, Any]:
         result = {
@@ -280,6 +313,15 @@ def _prepare_automatic_paper_trade(
         }
         result.update(extra)
         return result
+
+    if not isinstance(paper_trade_enabled, bool):
+        return rejected("AUTOMATIC_PAPER_PREPARATION_FLAG_INVALID")
+
+    if paper_trade_enabled is not True:
+        return rejected("AUTOMATIC_PAPER_PREPARATION_NOT_AUTHORIZED")
+
+    if LIVE_ORDER is not False:
+        return rejected("AUTOMATIC_PAPER_PREPARATION_BLOCKED_LIVE_ORDER_FLAG")
 
     if kite is None:
         return rejected(
@@ -308,7 +350,44 @@ def _prepare_automatic_paper_trade(
             Candidate_List=candidate_list,
         )
 
+    authorized_candidates = (
+        d1_authorized_b1_result.get("Qualified Candidates")
+        if isinstance(d1_authorized_b1_result, dict)
+        else None
+    )
+
     candidates = candidate_list.get("Candidates")
+    rejected_candidates = candidate_list.get("Rejected Candidates")
+    candidates_considered = candidate_list.get("Candidates Considered")
+
+    reconciliation_valid = (
+        isinstance(authorized_candidates, list)
+        and len(authorized_candidates) > 0
+        and isinstance(candidates, list)
+        and isinstance(rejected_candidates, list)
+        and not rejected_candidates
+        and isinstance(candidates_considered, int)
+        and not isinstance(candidates_considered, bool)
+        and candidates_considered == len(authorized_candidates)
+        and len(candidates) == len(authorized_candidates)
+    )
+
+    if not reconciliation_valid:
+        return rejected(
+            "AUTOMATIC_PAPER_RISK_RECONCILIATION_FAILED",
+            Authorized_Count=(
+                len(authorized_candidates)
+                if isinstance(authorized_candidates, list)
+                else None
+            ),
+            Candidates_Considered=candidates_considered,
+            Eligible_Count=(
+                len(candidates) if isinstance(candidates, list) else None
+            ),
+            Rejected_Candidates=rejected_candidates,
+            Candidate_List=candidate_list,
+        )
+
     if not isinstance(candidates, list) or not candidates:
         return rejected(
             "AUTOMATIC_PAPER_NO_ELIGIBLE_CANDIDATE",
@@ -519,31 +598,71 @@ def _prepare_automatic_paper_trade(
             Validation_Result=validated_quote,
         )
 
-    trade_id = f"JKJ-PAPER-{uuid4().hex.upper()}"
+    fresh_risk_contract = validated_quote.get("Risk Contract")
+    if (
+        not isinstance(fresh_risk_contract, dict)
+        or fresh_risk_contract.get("Status") != "RISK_STOP_TARGETS_COMPLETE"
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_FRESH_RISK_CONTRACT_INVALID",
+            Trading_Symbol=trading_symbol,
+            Fresh_Risk_Contract=fresh_risk_contract,
+        )
 
     try:
-        registered = register_trade_id(trade_id)
-    except DuplicateTradeIDError as exc:
-        return rejected(
-            "AUTOMATIC_PAPER_TRADE_ID_DUPLICATE",
-            Trading_Symbol=trading_symbol,
-            Trade_ID=trade_id,
-            Error=str(exc),
+        net_profit_gate = evaluate_net_profit_risk_gate(
+            entry_price=validated_quote.get("Fresh Entry Price"),
+            stop_loss_price=fresh_risk_contract.get("Stop Price"),
+            target_price=fresh_risk_contract.get("Target 1"),
+            lot_size=lot_size,
+            exchange="NFO",
+            capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+            max_net_loss=1000.0,
+            minimum_net_profit=100.0,
+            minimum_risk_reward=1.5,
+            max_quantity=quantity,
         )
-    except TradeIDRegistryError as exc:
+    except Exception as exc:
         return rejected(
-            "AUTOMATIC_PAPER_TRADE_ID_REGISTRY_FAILED",
+            "AUTOMATIC_PAPER_NET_PROFIT_RISK_GATE_ERROR",
             Trading_Symbol=trading_symbol,
-            Trade_ID=trade_id,
-            Error=str(exc),
+            Error=f"{type(exc).__name__}: {exc}",
         )
 
-    if registered is not True:
+    if (
+        not isinstance(net_profit_gate, dict)
+        or net_profit_gate.get("Status") != "GATE_PASSED"
+    ):
         return rejected(
-            "AUTOMATIC_PAPER_TRADE_ID_REGISTRATION_NOT_CONFIRMED",
+            "AUTOMATIC_PAPER_NET_PROFIT_RISK_GATE_REJECTED",
             Trading_Symbol=trading_symbol,
-            Trade_ID=trade_id,
+            Net_Profit_Risk_Gate=net_profit_gate,
         )
+
+    approved_quantity = net_profit_gate.get("Quantity")
+    if (
+        isinstance(approved_quantity, bool)
+        or not isinstance(approved_quantity, int)
+        or approved_quantity <= 0
+        or approved_quantity % lot_size != 0
+        or approved_quantity > quantity
+    ):
+        return rejected(
+            "AUTOMATIC_PAPER_NET_PROFIT_GATE_QUANTITY_INVALID",
+            Trading_Symbol=trading_symbol,
+            Net_Profit_Risk_Gate=net_profit_gate,
+        )
+
+    cost_aware_sizing = dict(sizing)
+    cost_aware_sizing.update({
+        "Quantity": approved_quantity,
+        "Whole Lots": net_profit_gate.get("Whole Lots"),
+        "Sizing Basis": "V21.2.27 COST-AWARE NET PROFIT AND RISK GATE",
+    })
+
+    quantity = approved_quantity
+
+    trade_id = f"JKJ-PAPER-{uuid4().hex.upper()}"
 
     return {
         "Status": "AUTOMATIC_PAPER_PREPARATION_COMPLETE",
@@ -552,16 +671,19 @@ def _prepare_automatic_paper_trade(
         "Risk Contract": risk_contract,
         "Fresh Quote Validation": validated_quote,
         "Fresh Risk Contract": validated_quote.get(
-            "Fresh Risk Contract"
+            "Risk Contract"
         ),
         "Fresh Entry Price": validated_quote.get(
             "Fresh Entry Price"
         ),
-        "Sizing Result": sizing,
+        "Sizing Result": cost_aware_sizing,
+        "Original Notional Sizing Result": sizing,
+        "Net Profit Risk Gate": net_profit_gate,
         "Quantity": quantity,
         "Trading Symbol": trading_symbol,
         "Trade ID": trade_id,
-        "Trade ID Registered": True,
+        "Trade ID Registered": False,
+        "Trade ID Registration Pending": True,
         "Trade Executed": False,
         "Paper Trade Created": False,
         "Live Order": False,
@@ -574,6 +696,7 @@ def _attempt_optional_paper_handoff(
     paper_trade_symbol: str = None,
     paper_trade_quantity: int = None,
     paper_trade_id: str = None,
+    d1_authorized_b1_result: Dict[str, Any] = None,
     kite=None,
     detailed_evidence: Dict[str, Any] = None,
 ) -> Dict[str, Any]:
@@ -606,14 +729,6 @@ def _attempt_optional_paper_handoff(
             "Live Order Execution Performed": False,
             "BUY/SELL Executed": False,
         }
-
-    # Independent module-level safety gate: an explicit request alone
-    # must not override the global paper-trading safety switch.
-    if PAPER_TRADE is not True:
-        return blocked(
-            "PAPER_HANDOFF_BLOCKED_MODULE_PAPER_TRADE_FLAG",
-            Risk_Result=risk_result,
-        )
 
     if LIVE_ORDER is not False:
         return blocked(
@@ -708,6 +823,47 @@ def _attempt_optional_paper_handoff(
                 or "Risk contract Exchange must be NFO."
             ),
             Risk_Contract=contract,
+        )
+
+    # Independent final D.1 authorization boundary.
+    if (
+        not isinstance(d1_authorized_b1_result, dict)
+        or d1_authorized_b1_result.get("Status")
+        != "D1_AUTHORIZED_B1_RESULT_COMPLETE"
+    ):
+        return blocked(
+            "PAPER_HANDOFF_D1_AUTHORIZATION_INVALID",
+            D1_Authorization_Result=d1_authorized_b1_result,
+        )
+
+    authorized_candidates = d1_authorized_b1_result.get(
+        "Qualified Candidates"
+    )
+    if not isinstance(authorized_candidates, list):
+        return blocked(
+            "PAPER_HANDOFF_D1_AUTHORIZED_CANDIDATES_INVALID",
+        )
+
+    authorized_matches = []
+    for candidate in authorized_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        candidate_identity, candidate_error = (
+            normalise_contract_identity(candidate)
+        )
+        if (
+            candidate_error is None
+            and candidate.get("Trading Symbol") == paper_trade_symbol
+            and candidate_identity == risk_identity
+        ):
+            authorized_matches.append(candidate)
+
+    if len(authorized_matches) != 1:
+        return blocked(
+            "PAPER_HANDOFF_D1_AUTHORIZATION_NOT_UNIQUE",
+            Requested_Trading_Symbol=paper_trade_symbol,
+            D1_Matching_Candidate_Count=len(authorized_matches),
         )
 
     risk_expiry = expiry_key(contract.get("Expiry"))
@@ -863,8 +1019,121 @@ def _attempt_optional_paper_handoff(
             Contract_Validation=contract_validation,
         )
 
+    # Final exact-contract quote check. This boundary is shared by explicit
+    # and automatic paper handoffs; never rely only on an earlier quote.
+    try:
+        quote_result = kite.quote([f"NFO:{paper_trade_symbol}"])
+    except Exception as exc:
+        return blocked(
+            "PAPER_HANDOFF_FRESH_QUOTE_FETCH_FAILED",
+            Error_Type=type(exc).__name__,
+            Error=str(exc),
+        )
+
+    try:
+        fresh_quote_validation = validate_fresh_entry_quote(
+            quote_response=quote_result,
+            trading_symbol=paper_trade_symbol,
+            instrument_token=evidence_token,
+            risk_contract=contract,
+            lot_size=lot_size,
+            max_age_seconds=15,
+            capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+        )
+    except Exception as exc:
+        return blocked(
+            "PAPER_HANDOFF_FRESH_QUOTE_VALIDATOR_ERROR",
+            Error_Type=type(exc).__name__,
+            Error=str(exc),
+        )
+
+    if (
+        not isinstance(fresh_quote_validation, dict)
+        or fresh_quote_validation.get("Status")
+        != "FRESH_ENTRY_QUOTE_VALIDATED"
+    ):
+        return blocked(
+            "PAPER_HANDOFF_FRESH_QUOTE_REJECTED",
+            Fresh_Quote_Validation=fresh_quote_validation,
+        )
+
+    fresh_risk_contract = fresh_quote_validation.get("Risk Contract")
+    affordable_quantity = fresh_quote_validation.get("Quantity")
+    if (
+        not isinstance(fresh_risk_contract, dict)
+        or fresh_risk_contract.get("Status") != "RISK_STOP_TARGETS_COMPLETE"
+        or isinstance(affordable_quantity, bool)
+        or not isinstance(affordable_quantity, int)
+        or affordable_quantity <= 0
+        or affordable_quantity % lot_size != 0
+        or paper_trade_quantity > affordable_quantity
+    ):
+        return blocked(
+            "PAPER_HANDOFF_FRESH_QUOTE_SIZING_REJECTED",
+            Fresh_Quote_Validation=fresh_quote_validation,
+            Requested_Quantity=paper_trade_quantity,
+        )
+
+    try:
+        net_profit_gate = evaluate_net_profit_risk_gate(
+            entry_price=fresh_quote_validation.get("Fresh Entry Price"),
+            stop_loss_price=fresh_risk_contract.get("Stop Price"),
+            target_price=fresh_risk_contract.get("Target 1"),
+            lot_size=lot_size,
+            exchange="NFO",
+            capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+            max_net_loss=1000.0,
+            minimum_net_profit=100.0,
+            minimum_risk_reward=1.5,
+            slippage_per_side=0.0,
+            max_quantity=paper_trade_quantity,
+        )
+    except Exception as exc:
+        return blocked(
+            "PAPER_HANDOFF_NET_PROFIT_GATE_ERROR",
+            Error_Type=type(exc).__name__,
+            Error=str(exc),
+        )
+
+    approved_quantity = (
+        net_profit_gate.get("Quantity")
+        if isinstance(net_profit_gate, dict)
+        else None
+    )
+    if (
+        not isinstance(net_profit_gate, dict)
+        or net_profit_gate.get("Status") != "GATE_PASSED"
+        or isinstance(approved_quantity, bool)
+        or not isinstance(approved_quantity, int)
+        or approved_quantity != paper_trade_quantity
+        or approved_quantity % lot_size != 0
+    ):
+        return blocked(
+            "PAPER_HANDOFF_NET_PROFIT_RISK_GATE_REJECTED",
+            Net_Profit_Risk_Gate=net_profit_gate,
+            Requested_Quantity=paper_trade_quantity,
+        )
+
+    # Reserve the ID only after all final contract, quote, sizing and
+    # financial checks have passed. Downstream remains fail-closed.
+    try:
+        registered = register_trade_id(paper_trade_id)
+    except DuplicateTradeIDError as exc:
+        return blocked(
+            "PAPER_HANDOFF_TRADE_ID_DUPLICATE",
+            Error=str(exc),
+        )
+    except TradeIDRegistryError as exc:
+        return blocked(
+            "PAPER_HANDOFF_TRADE_ID_REGISTRY_FAILED",
+            Error=str(exc),
+        )
+
+    if registered is not True:
+        return blocked("PAPER_HANDOFF_TRADE_ID_REGISTRATION_NOT_CONFIRMED")
+
     handoff_result = create_v21_2_v14_5_paper_handoff(
-        risk_stop_targets_contract=contract,
+        risk_stop_targets_contract=fresh_risk_contract,
         trade_id=paper_trade_id,
         quantity=paper_trade_quantity,
         instrument_token=evidence_token,
@@ -936,6 +1205,7 @@ def run_v21_2_21_automated_engine(
     observation_store=None,
     lifecycle_store=None,
     recovery_journey_store=None,
+    progressive_watch_store=None,
 ) -> Dict[str, Any]:
     """
     Run the V21.2.21 observation-to-risk pipeline.
@@ -1091,6 +1361,122 @@ def run_v21_2_21_automated_engine(
     lifecycle_store = observer_result.get(
         "Candidate Lifecycle",
         {},
+    )
+
+    # V21.2.24 progressive watch store must always be a dictionary.
+    # The automatic session supplies a persistent store, while isolated
+    # engine tests may omit it. Create a local store in that case.
+    if not isinstance(progressive_watch_store, dict):
+        progressive_watch_store = create_progressive_watch_store()
+
+    # ---------------------------------------------------------
+    # V21.2.24 progressive candidate watch
+    # Observation / preservation only.
+    # No authorization, decision, sizing, or trade.
+    # ---------------------------------------------------------
+
+    progressive_watch_result = preserve_progressive_candidates(
+        progressive_watch_store,
+        lifecycle_store,
+    )
+
+    # ---------------------------------------------------------
+    # V21.2.24 Progressive Re-evaluation
+    # Observation/evidence routing only.
+    # No trade authorization is created here.
+    # ---------------------------------------------------------
+
+    progressive_reevaluation_results = (
+        find_candidates_for_reevaluation(
+            progressive_watch_store,
+            lifecycle_store,
+        )
+    )
+
+    # ---------------------------------------------------------
+    # V21.2.25 Opportunity Timing
+    # Timing / routing observation only.
+    # No authorization, sizing, trade, or order.
+    # ---------------------------------------------------------
+
+    progressive_timing_results = []
+
+    for reeval_result in progressive_reevaluation_results:
+        if not isinstance(reeval_result, dict):
+            continue
+
+        symbol = reeval_result.get("Trading Symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            continue
+
+        watch_record = progressive_watch_store.get(symbol, {})
+        lifecycle_record = lifecycle_store.get(symbol, {})
+
+        timing_result = evaluate_opportunity_timing(
+            watch_record=watch_record,
+            lifecycle_record=lifecycle_record,
+            reevaluation_result=reeval_result,
+        )
+
+        progressive_timing_results.append(timing_result)
+
+    timing_counts = {
+        "EARLY": 0,
+        "DEVELOPING": 0,
+        "ACTIONABLE": 0,
+        "TOO_LATE": 0,
+        "INVALID": 0,
+    }
+
+    for timing_result in progressive_timing_results:
+        state = timing_result.get("Opportunity Timing")
+        if state in timing_counts:
+            timing_counts[state] += 1
+
+    print()
+    print("V21.2.25 Opportunity Timing:")
+    for state, count in timing_counts.items():
+        print(f"  {state}: {count}")
+
+    progressive_reevaluation_selection = (
+        build_progressive_re_evaluation_selection(
+            progressive_reevaluation_results,
+            lifecycle_store,
+        )
+    )
+
+    progressive_reevaluation_report = (
+        build_progressive_re_evaluation_report(
+            progressive_reevaluation_results,
+            progressive_reevaluation_selection,
+        )
+    )
+
+    print(
+        "V21.2.24 Progressive Re-evaluation Candidates:",
+        len(progressive_reevaluation_results),
+    )
+    print(
+        "V21.2.24 Progressive B.2 Candidates:",
+        progressive_reevaluation_selection.get(
+            "Selected Count",
+            0,
+        ),
+    )
+
+    if not isinstance(progressive_watch_result, dict):
+        return _safety_result(
+            "PROGRESSIVE_WATCH_RESULT_INVALID",
+            Progressive_Watch_Result=progressive_watch_result,
+        )
+
+    print()
+    print(
+        "V21.2.24 Progressive Watch:",
+        progressive_watch_result.get(
+            "Preserved Count",
+            0,
+        ),
     )
 
     observation_store = observer_result.get(
@@ -1327,7 +1713,38 @@ def run_v21_2_21_automated_engine(
         )
 
     # ---------------------------------------------------------
+    # 7A. B.3 B.1 selection audit — observation only
+    # ---------------------------------------------------------
+
+    b1_selection_audit = build_b1_selection_audit(
+        filtered_refresh_result,
+        selection_result,
+    )
+
+    if not isinstance(b1_selection_audit, dict):
+        return _safety_result(
+            "B3_B1_SELECTION_AUDIT_INVALID",
+            Selection_Result=selection_result,
+            B1_Selection_Audit=b1_selection_audit,
+        )
+
+    detailed_selection_audit = b1_selection_audit
+
+    print_b1_selection_audit(
+        b1_selection_audit,
+    )
+
+    # ---------------------------------------------------------
     # 7. B.1 → V21.2.16 qualification restriction
+    # ---------------------------------------------------------
+    #
+    # V21.2.24 Progressive Re-evaluation candidates must enter
+    # the SAME qualification/evidence path as normal B.1
+    # candidates. This is routing only.
+    #
+    # No trade authorization is created here.
+    # No paper trade is created here.
+    # No live order is created here.
     # ---------------------------------------------------------
 
     print()
@@ -1335,10 +1752,163 @@ def run_v21_2_21_automated_engine(
         "STEP 7 — B.1 → V21.2.16 qualification restriction"
     )
 
+    normal_selected_candidates = (
+        selection_result.get(
+            "Selected Candidates",
+            [],
+        )
+        if isinstance(selection_result, dict)
+        else []
+    )
+
+    progressive_selected_candidates = (
+        progressive_reevaluation_selection.get(
+            "Selected Candidates",
+            [],
+        )
+        if isinstance(
+            progressive_reevaluation_selection,
+            dict,
+        )
+        else []
+    )
+
+    combined_qualification_candidates = []
+    combined_qualification_symbols = set()
+
+    # Preserve normal B.1 candidates first.
+    for candidate in normal_selected_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        symbol = candidate.get("Trading Symbol")
+
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or symbol in combined_qualification_symbols
+        ):
+            continue
+
+        combined_qualification_candidates.append(candidate)
+        combined_qualification_symbols.add(symbol)
+
+    # Add materially strengthened Progressive candidates.
+    for candidate in progressive_selected_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        symbol = candidate.get("Trading Symbol")
+
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or symbol in combined_qualification_symbols
+        ):
+            continue
+
+        if len(combined_qualification_candidates) >= 3:
+            break
+
+        combined_qualification_candidates.append(candidate)
+        combined_qualification_symbols.add(symbol)
+
+    combined_selection_for_qualification = dict(selection_result)
+    combined_selection_for_qualification[
+        "Selected Candidates"
+    ] = combined_qualification_candidates
+    combined_selection_for_qualification[
+        "Selected Count"
+    ] = len(combined_qualification_candidates)
+    combined_selection_for_qualification[
+        "Selection Source"
+    ] = (
+        "V21.2.22_B1_PLUS_V21.2.24_PROGRESSIVE_RE_EVALUATION"
+    )
+    combined_selection_for_qualification[
+        "Progressive Re-Evaluation Included"
+    ] = any(
+        isinstance(candidate, dict)
+        and candidate.get("Progressive Re-Evaluation") is True
+        for candidate in combined_qualification_candidates
+    )
+    combined_selection_for_qualification["Live Order"] = False
+    combined_selection_for_qualification["Paper Trade"] = False
+
+    combined_qualification_result = dict(
+        qualification_result
+    )
+
+    original_qualified_candidates = (
+        qualification_result.get(
+            "Qualified Candidates",
+            [],
+        )
+        if isinstance(qualification_result, dict)
+        else []
+    )
+
+    combined_qualified_candidates = []
+
+    for candidate in original_qualified_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        symbol = candidate.get("Trading Symbol")
+
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or symbol in {
+                item.get("Trading Symbol")
+                for item in combined_qualified_candidates
+                if isinstance(item, dict)
+            }
+        ):
+            continue
+
+        combined_qualified_candidates.append(candidate)
+
+    # Progressive bridge candidates already passed the
+    # V21.2.20 qualification restriction inside the bridge.
+    for candidate in progressive_selected_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        symbol = candidate.get("Trading Symbol")
+
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+        ):
+            continue
+
+        if any(
+            isinstance(item, dict)
+            and item.get("Trading Symbol") == symbol
+            for item in combined_qualified_candidates
+        ):
+            continue
+
+        combined_qualified_candidates.append(candidate)
+
+    combined_qualification_result[
+        "Qualified Candidates"
+    ] = combined_qualified_candidates
+    combined_qualification_result[
+        "Qualified Candidate Count"
+    ] = len(combined_qualified_candidates)
+    combined_qualification_result[
+        "Live Order"
+    ] = False
+    combined_qualification_result[
+        "Paper Trade"
+    ] = False
+
     selected_qualification = (
         build_selected_qualification_result(
-            qualification_result,
-            selection_result,
+            combined_qualification_result,
+            combined_selection_for_qualification,
         )
     )
 
@@ -1372,13 +1942,134 @@ def run_v21_2_21_automated_engine(
     # ---------------------------------------------------------
     # 8. B.2 detailed evidence
     # ---------------------------------------------------------
+    #
+    # V21.2.24 Progressive Re-evaluation candidates are routed
+    # into the EXISTING B.2 evidence gate.
+    #
+    # Safety:
+    #   - No parallel decision path.
+    #   - No trade authorization.
+    #   - No paper trade.
+    #   - No live order.
+    #   - Existing B.2 maximum of three candidates is preserved.
+    #   - Existing B.3 -> C -> D -> D.1 path remains unchanged.
+    # ---------------------------------------------------------
 
     print()
     print("STEP 8 — V21.2.22-B.2 detailed evidence")
 
+    normal_b2_candidates = (
+        selection_result.get(
+            "Selected Candidates",
+            [],
+        )
+        if isinstance(selection_result, dict)
+        else []
+    )
+
+    progressive_b2_candidates = (
+        progressive_reevaluation_selection.get(
+            "Selected Candidates",
+            [],
+        )
+        if isinstance(
+            progressive_reevaluation_selection,
+            dict,
+        )
+        else []
+    )
+
+    combined_b2_candidates = []
+    seen_b2_symbols = set()
+
+    # Preserve normal B.1 candidates first.
+    for candidate in normal_b2_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        symbol = candidate.get("Trading Symbol")
+
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or symbol in seen_b2_symbols
+        ):
+            continue
+
+        combined_b2_candidates.append(candidate)
+        seen_b2_symbols.add(symbol)
+
+    # Add materially strengthened Progressive candidates.
+    # B.2 remains the final evidence gate.
+    for candidate in progressive_b2_candidates:
+        if not isinstance(candidate, dict):
+            continue
+
+        symbol = candidate.get("Trading Symbol")
+
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or symbol in seen_b2_symbols
+        ):
+            continue
+
+        if len(combined_b2_candidates) >= 3:
+            break
+
+        combined_b2_candidates.append(candidate)
+        seen_b2_symbols.add(symbol)
+
+    combined_b2_selection = dict(selection_result)
+    combined_b2_selection["Selected Candidates"] = (
+        combined_b2_candidates
+    )
+    combined_b2_selection["Selected Count"] = (
+        len(combined_b2_candidates)
+    )
+    combined_b2_selection["Selection Source"] = (
+        "V21.2.22_B1_PLUS_V21.2.24_PROGRESSIVE_RE_EVALUATION"
+    )
+    combined_b2_selection["Progressive Re-Evaluation Included"] = (
+        any(
+            isinstance(candidate, dict)
+            and candidate.get("Progressive Re-Evaluation") is True
+            for candidate in combined_b2_candidates
+        )
+    )
+    combined_b2_selection["Live Order"] = False
+    combined_b2_selection["Paper Trade"] = False
+
+    print(
+        "B.2 Normal B.1 Candidates:",
+        len(normal_b2_candidates),
+    )
+    print(
+        "B.2 Progressive Re-Evaluation Candidates:",
+        len(progressive_b2_candidates),
+    )
+    print(
+        "B.2 Combined Candidates:",
+        len(combined_b2_candidates),
+    )
+
+    for index, candidate in enumerate(
+        combined_b2_candidates,
+        start=1,
+    ):
+        print(
+            f"B.2 Candidate {index}:",
+            candidate.get("Trading Symbol"),
+            "| Progressive:",
+            candidate.get(
+                "Progressive Re-Evaluation",
+                False,
+            ),
+        )
+
     detailed_evidence = collect_detailed_evidence(
         kite=kite,
-        selection_result=selection_result,
+        selection_result=combined_b2_selection,
         observation_count=4,
         interval_seconds=interval_seconds,
     )
@@ -1401,6 +2092,163 @@ def run_v21_2_21_automated_engine(
             "B2_NOT_COMPLETE",
             Detailed_Evidence=detailed_evidence,
         )
+
+
+    # ---------------------------------------------------------
+    # 8A. V21.2.26 real market quality
+    # ---------------------------------------------------------
+
+    print()
+    print("STEP 8A — V21.2.26 real market quality")
+
+    market_quality_result = evaluate_b2_market_quality(
+        detailed_evidence=detailed_evidence,
+        capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+    )
+
+    if not isinstance(market_quality_result, dict):
+        return _safety_result(
+            "MARKET_QUALITY_RESULT_INVALID",
+            Detailed_Evidence=detailed_evidence,
+            Market_Quality=market_quality_result,
+        )
+
+    if market_quality_result.get("Status") != (
+        "B2_MARKET_QUALITY_COMPLETE"
+    ):
+        return _safety_result(
+            "MARKET_QUALITY_NOT_COMPLETE",
+            Detailed_Evidence=detailed_evidence,
+            Market_Quality=market_quality_result,
+        )
+
+    detailed_evidence["V21.2.26 Market Quality"] = (
+        market_quality_result
+    )
+
+    print(
+        "V21.2.26 Status:",
+        market_quality_result.get("Status"),
+    )
+    print(
+        "V21.2.26 Candidates:",
+        market_quality_result.get("Candidate Count"),
+    )
+
+    for item in market_quality_result.get("Candidates", []):
+        print(
+            "Market Quality:",
+            item.get("Trading Symbol"),
+            "| Price:", item.get("Current Price"),
+            "| Volume:", item.get("Volume"),
+            "| OI:", item.get("Open Interest"),
+            "| Lot:", item.get("Lot Size"),
+            "| Lot Cost:", item.get("Lot Cost"),
+            "| Capital Feasible:", item.get("Capital Feasible"),
+            "| Quality:", item.get("Market Quality"),
+        )
+
+    # ---------------------------------------------------------
+    # 8A. B.2 developing momentum enrichment
+    # ---------------------------------------------------------
+
+    print()
+    print("STEP 8A — B.2 developing momentum enrichment")
+
+    developing_momentum = analyze_completed_b2_result(
+        detailed_evidence
+    )
+
+    if not isinstance(developing_momentum, dict):
+        return _safety_result(
+            "B2_DEVELOPING_MOMENTUM_RESULT_INVALID",
+            Developing_Momentum=developing_momentum,
+        )
+
+    detailed_evidence["Developing Momentum"] = developing_momentum
+
+    for symbol, item in developing_momentum.get("Results", {}).items():
+        print(
+            "Developing Momentum:",
+            symbol,
+            "| Classification:",
+            item.get("Developing Momentum Classification"),
+            "| Net Movement %:",
+            item.get("Net Movement %"),
+            "| Latest Direction:",
+            item.get("Latest Direction"),
+            "| Consecutive Latest UP:",
+            item.get("Consecutive Latest UP"),
+        )
+
+    # ---------------------------------------------------------
+    # 8B. B.3 candidate discovery diagnostic
+    # ---------------------------------------------------------
+
+    print()
+    print("STEP 8B — V21.2.22-B.3 candidate discovery diagnostic")
+
+    discovery_diagnostic = build_discovery_diagnostic(
+        detailed_evidence
+    )
+
+    if not isinstance(discovery_diagnostic, dict):
+        return _safety_result(
+            "B3_DISCOVERY_DIAGNOSTIC_INVALID",
+            Discovery_Diagnostic=discovery_diagnostic,
+        )
+
+    bottleneck_analysis = analyze_discovery_bottleneck(
+        discovery_diagnostic
+    )
+
+    if not isinstance(bottleneck_analysis, dict):
+        return _safety_result(
+            "B3_BOTTLENECK_ANALYSIS_INVALID",
+            Discovery_Diagnostic=discovery_diagnostic,
+            Bottleneck_Analysis=bottleneck_analysis,
+        )
+
+    discovery_diagnostic["Bottleneck Analysis"] = bottleneck_analysis
+    detailed_evidence["B3 Discovery Diagnostic"] = discovery_diagnostic
+
+    print(
+        "B.3 Status:",
+        discovery_diagnostic.get("Status"),
+    )
+
+    print(
+        "B.3 Candidates:",
+        discovery_diagnostic.get("Candidate Count"),
+    )
+
+    print(
+        "B.3 Stronger Now Than Evidence:",
+        bottleneck_analysis.get(
+            "Candidates Stronger Now Than Evidence"
+        ),
+    )
+
+    print(
+        "B.3 Current Movement >20%:",
+        bottleneck_analysis.get(
+            "Candidates With Current Movement > 20%"
+        ),
+    )
+
+    print(
+        "B.3 Evidence Staleness:",
+        bottleneck_analysis.get(
+            "Potential Evidence Staleness"
+        ),
+    )
+
+    print(
+        "B.3 Potential Shortlist Bottleneck:",
+        bottleneck_analysis.get(
+            "Potential Shortlist Bottleneck"
+        ),
+    )
 
     # ---------------------------------------------------------
     # 9. V12.6 momentum
@@ -1492,7 +2340,8 @@ def run_v21_2_21_automated_engine(
     print("STEP 11 — V21.2.22-D final evidence gate")
 
     final_gate_result = evaluate_final_evidence_gate(
-        reconciliation_result
+        reconciliation_result,
+        market_quality_result,
     )
 
     if not isinstance(final_gate_result, dict):
@@ -1902,6 +2751,10 @@ def run_v21_2_21_automated_engine(
           if isinstance(risk_result, dict) else None)
     print("Risk Result Count:", len(_risk_records))
 
+    def _identity(record):
+        identity, error = normalise_contract_identity(record)
+        return identity if error is None else None
+
     print()
     print("D1 AUTHORIZED CANDIDATES")
     for i, c in enumerate(_d1_candidates, 1):
@@ -1956,7 +2809,9 @@ def run_v21_2_21_automated_engine(
         cid = _identity(c)
         matches = [
             r for r in _risk_records
-            if _identity(r) == cid
+            if cid is not None
+            and _identity(r) is not None
+            and _identity(r) == cid
         ]
 
         print(
@@ -2040,6 +2895,7 @@ def run_v21_2_21_automated_engine(
             d1_authorized_b1_result=d1_authorized_b1_result,
             risk_result=risk_result,
             kite=kite,
+            paper_trade_enabled=paper_trade_enabled,
         )
 
         if automatic_preparation.get("Status") != (
@@ -2063,6 +2919,7 @@ def run_v21_2_21_automated_engine(
         paper_trade_symbol=paper_trade_symbol,
         paper_trade_quantity=paper_trade_quantity,
         paper_trade_id=paper_trade_id,
+        d1_authorized_b1_result=d1_authorized_b1_result,
         kite=kite,
         detailed_evidence=detailed_evidence,
     )
