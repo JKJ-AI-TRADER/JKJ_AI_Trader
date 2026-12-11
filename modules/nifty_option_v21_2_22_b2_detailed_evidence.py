@@ -29,6 +29,8 @@ from modules.intraday_zerodha_option_adapter import (
 from modules.intraday_option_real_market_observer import (
     observe_option_market,
 )
+from modules.nifty_option_movement_direction import classify_direction
+
 from modules.jkj_multi_index_config import (
     expected_exchange,
     is_supported_underlying,
@@ -41,6 +43,8 @@ PAPER_TRADE = False
 
 REQUIRED_OBSERVATIONS = 4
 DEFAULT_INTERVAL_SECONDS = 15
+MAX_QUOTE_RETRIES = 2
+RETRY_INTERVAL_SECONDS = 1
 
 
 def _is_finite_number(value) -> bool:
@@ -278,6 +282,7 @@ def _build_record(
     open_interest = normalized_quote.get("Open Interest")
     token = instrument.get("instrument_token")
     strike = instrument.get("strike")
+    lot_size = instrument.get("lot_size")
     symbol = candidate.get("Trading Symbol")
 
     if not isinstance(symbol, str) or not symbol.strip():
@@ -288,6 +293,13 @@ def _build_record(
 
     if not _is_finite_number(strike) or strike <= 0:
         return None, "Strike must be finite and greater than zero."
+
+    if (
+        isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+    ):
+        return None, "Lot Size must be a positive integer."
 
     if not _is_finite_number(current_price) or current_price <= 0:
         return None, "Current Price must be finite and greater than zero."
@@ -416,6 +428,7 @@ def _build_record(
         "Expiry": expiry,
         "Strike": float(strike),
         "Option Type": instrument.get("instrument_type"),
+        "Lot Size": lot_size,
         "Current Price": float(current_price),
         "Underlying Spot Price": float(underlying_spot),
         "Spot Key": spot_key(instrument_underlying),
@@ -561,13 +574,20 @@ def collect_detailed_evidence(
         for candidate in candidates
     }
 
+    # Diagnostic only: tracks direction between consecutive valid quotes.
+    direction_history = {
+        candidate["Trading Symbol"]: []
+        for candidate in candidates
+    }
+
     rejected = []
     rejected_observations = []
     valid_candidates = []
 
-    def reject_observation(number, timestamp, symbol, reason):
+    def reject_observation(number, timestamp, symbol, reason, attempt=1):
         rejected_observations.append({
             "Observation Number": number,
+            "Attempt": attempt,
             "Timestamp": timestamp,
             "Trading Symbol": symbol,
             "Reason": str(reason),
@@ -652,142 +672,152 @@ def collect_detailed_evidence(
             print("Quote error:", type(exc).__name__, str(exc))
             quote_response = {}
 
-        for candidate in valid_candidates:
+        def evaluate_candidate_quote(candidate, quote_response):
+            """Validate one quote; only missing/INCOMPLETE data can retry."""
             symbol = candidate["Trading Symbol"]
             instrument = instrument_map[symbol]
             token = instrument["instrument_token"]
             underlying = candidate["Underlying"].strip().upper()
             exchange = expected_exchange(underlying)
             raw_key = f"{exchange}:{symbol}"
-            raw_quote = quote_response.get(raw_key)
+            raw_quote = quote_response.get(raw_key) if isinstance(quote_response, dict) else None
 
             if not isinstance(raw_quote, dict):
-                reason = quote_error or "Raw quote unavailable."
-                print(symbol, "quote rejected:", reason)
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
-                continue
+                return "RETRY", None, "Raw quote unavailable."
 
             raw_token = raw_quote.get("instrument_token")
-
             if (
                 isinstance(raw_token, bool)
                 or not isinstance(raw_token, int)
                 or raw_token != token
             ):
-                reason = "Raw instrument token mismatch."
-                print(symbol, "quote rejected:", reason)
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
-                continue
+                return "REJECT", None, "Raw instrument token mismatch."
 
             try:
                 normalized = adapt_zerodha_option_quote(
-                    quote_response,
-                    symbol,
-                    token,
-                    underlying=underlying,
+                    quote_response, symbol, token, underlying=underlying
                 )
             except Exception as exc:
-                reason = f"Adapter error: {type(exc).__name__}: {exc}"
-                print(symbol, "quote rejected:", reason)
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
-                continue
+                return "REJECT", None, f"Adapter error: {type(exc).__name__}: {exc}"
 
             if not isinstance(normalized, dict):
-                reason = "Adapter returned invalid data."
-                print(symbol, "quote rejected:", reason)
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
-                continue
+                return "REJECT", None, "Adapter returned invalid data."
 
             try:
                 observed = observe_option_market(normalized)
             except Exception as exc:
-                reason = f"V12.1 observer error: {type(exc).__name__}: {exc}"
-                print(symbol, "quote rejected:", reason)
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
-                continue
+                return "REJECT", None, f"V12.1 observer error: {type(exc).__name__}: {exc}"
 
-            if (
-                not isinstance(observed, dict)
-                or observed.get("Status") != "READY"
-            ):
-                reasons = (
-                    observed.get("Reasons")
-                    if isinstance(observed, dict)
-                    else ["Observer returned an invalid result."]
-                )
+            if not isinstance(observed, dict):
+                return "REJECT", None, "Observer returned an invalid result."
 
-                reason = f"V12.1 observer rejected quote: {reasons}"
-
-                print(
-                    symbol,
-                    "quote rejected by V12.1:",
-                    reasons,
-                )
-
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
-                continue
+            status = observed.get("Status")
+            if status == "INCOMPLETE":
+                return "RETRY", None, f"V12.1 observer marked quote INCOMPLETE: {observed.get('Reasons')}"
+            if status != "READY":
+                return "REJECT", None, f"V12.1 observer rejected quote: {observed.get('Reasons')}"
 
             record, reason = _build_record(
-                candidate,
-                instrument,
-                observed,
-                spot_by_underlying[underlying],
+                candidate, instrument, observed, spot_by_underlying[underlying]
             )
-
             if record is None:
-                print(
-                    symbol,
-                    "observation rejected:",
-                    reason,
-                )
+                return "REJECT", None, reason
+            return "RECORDED", record, None
 
-                reject_observation(
-                    observation_number,
-                    observation_timestamp,
-                    symbol,
-                    reason,
-                )
+        round_recorded = set()
+        pending_retries = []
+
+        for candidate in valid_candidates:
+            symbol = candidate["Trading Symbol"]
+            underlying = candidate["Underlying"].strip().upper()
+
+            if spot_by_underlying.get(underlying) is None:
+                reason = f"{underlying} spot invalid or unavailable."
+                reject_observation(observation_number, observation_timestamp, symbol, reason)
                 continue
 
-            observations[symbol].append(record)
+            outcome, record, reason = evaluate_candidate_quote(candidate, quote_response)
+            if outcome == "RECORDED":
+                observations[symbol].append(record)
+                round_recorded.add(symbol)
+            else:
+                reject_observation(
+                    observation_number, observation_timestamp, symbol, reason, attempt=1
+                )
+                if outcome == "RETRY":
+                    pending_retries.append(candidate)
+                else:
+                    print(symbol, "quote rejected:", reason)
+
+        # Up to two additional attempts; retries never create extra observations.
+        for retry_number in range(1, MAX_QUOTE_RETRIES + 1):
+            if not pending_retries:
+                break
+
+            time.sleep(RETRY_INTERVAL_SECONDS)
+            next_pending = []
+
+            for candidate in pending_retries:
+                symbol = candidate["Trading Symbol"]
+                underlying = candidate["Underlying"].strip().upper()
+                raw_key = f"{expected_exchange(underlying)}:{symbol}"
+
+                try:
+                    retry_response = kite.quote([raw_key])
+                    if not isinstance(retry_response, dict):
+                        retry_response = {}
+                    request_error = None
+                except Exception as exc:
+                    retry_response = {}
+                    request_error = f"Retry quote request failed: {type(exc).__name__}: {exc}"
+
+                outcome, record, reason = evaluate_candidate_quote(candidate, retry_response)
+                if request_error and outcome == "RETRY":
+                    reason = request_error
+
+                attempt_number = retry_number + 1
+                if outcome == "RECORDED":
+                    observations[symbol].append(record)
+                    round_recorded.add(symbol)
+                else:
+                    reject_observation(
+                        observation_number, _timestamp(), symbol, reason,
+                        attempt=attempt_number,
+                    )
+                    if outcome == "RETRY" and retry_number < MAX_QUOTE_RETRIES:
+                        next_pending.append(candidate)
+                    else:
+                        print(symbol, "quote rejected after attempt", attempt_number, ":", reason)
+
+            pending_retries = next_pending
+
+        # Direction diagnostics apply once to the single record accepted this round.
+        for candidate in valid_candidates:
+            symbol = candidate["Trading Symbol"]
+            if symbol not in round_recorded:
+                continue
+
+            record = observations[symbol][-1]
+            history = observations[symbol]
+            directions = direction_history[symbol]
+
+            if len(history) >= 2:
+                direction = classify_direction(
+                    record["Current Price"] - history[-2]["Current Price"]
+                )
+                directions.append(direction)
+                print(f"{symbol} Direction Sequence: {' -> '.join(directions)}")
+
+                if len(directions) >= 2 and directions[-2:] == ["UP", "DOWN"]:
+                    print(
+                        f"EARLY REVERSAL WARNING: {symbol} changed from UP to DOWN. "
+                        "Diagnostic only; collection continues."
+                    )
 
             print(
-                f"{symbol}: "
-                f"Price={record['Current Price']:.2f} | "
-                f"{record['Underlying']}="
-                f"{record['Underlying Spot Price']:.2f} | "
-                f"Volume={record['Volume']:.0f} | "
-                f"OI={record['Open Interest']:.0f}"
+                f"{symbol}: Price={record['Current Price']:.2f} | "
+                f"{record['Underlying']}={record['Underlying Spot Price']:.2f} | "
+                f"Volume={record['Volume']:.0f} | OI={record['Open Interest']:.0f}"
             )
 
         if observation_number < required_count:

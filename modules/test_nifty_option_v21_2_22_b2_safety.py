@@ -3,8 +3,10 @@
 No Zerodha authentication, network access, live orders, or paper trades.
 """
 
+import io
 import math
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -33,6 +35,7 @@ def valid_instrument(symbol="NIFTY03NOV2623000CE", token=12345):
         "tradingsymbol": symbol,
         "instrument_token": token,
         "exchange": "NFO",
+        "lot_size": 65,
         "name": "NIFTY",
         "instrument_type": "CE",
         "expiry": datetime(2026, 11, 3).date(),
@@ -309,18 +312,87 @@ class TestB2CollectorSafety(unittest.TestCase):
             result["Observations"]["NIFTY03NOV2623000CE"],
             [],
         )
-        self.assertEqual(len(result["Rejected Observations"]), 4)
+        self.assertEqual(len(result["Rejected Observations"]), 12)
         self.assertTrue(all(
             item["Trading Symbol"] == "NIFTY03NOV2623000CE"
             and item["Observation Number"] in (1, 2, 3, 4)
+            and item["Attempt"] in (1, 2, 3)
             and item["Timestamp"]
             and item["Reason"]
             for item in result["Rejected Observations"]
         ))
 
+    def test_missing_quote_recovers_on_first_retry(self):
+        class MissingOnceKite(FakeKite):
+            def __init__(self):
+                super().__init__()
+                self.quote_calls = 0
+
+            def quote(self, symbols):
+                self.quote_calls += 1
+                if self.quote_calls == 1:
+                    return {}
+                return super().quote(symbols)
+
+        kite = MissingOnceKite()
+        with patch.object(b2.time, "sleep"):
+            result = b2.collect_detailed_evidence(
+                kite,
+                {
+                    "Status": "CANDIDATE_SELECTION_COMPLETE",
+                    "Selected Candidates": [valid_candidate()],
+                },
+                observation_count=4,
+                interval_seconds=1,
+            )
+
+        self.assertEqual(result["Status"], "DETAILED_EVIDENCE_COMPLETE")
+        self.assertEqual(len(result["Observations"]["NIFTY03NOV2623000CE"]), 4)
+        self.assertEqual(kite.quote_calls, 5)
+        self.assertEqual(len(result["Rejected Observations"]), 1)
+        self.assertEqual(result["Rejected Observations"][0]["Attempt"], 1)
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_incomplete_zero_volume_quote_recovers_on_retry(self):
+        class ZeroVolumeOnceKite(FakeKite):
+            def __init__(self):
+                super().__init__()
+                self.quote_calls = 0
+
+            def quote(self, symbols):
+                self.quote_calls += 1
+                response = super().quote(symbols)
+                if self.quote_calls == 1:
+                    for quote in response.values():
+                        quote["volume"] = 0
+                return response
+
+        kite = ZeroVolumeOnceKite()
+        with patch.object(b2.time, "sleep"):
+            result = b2.collect_detailed_evidence(
+                kite,
+                {
+                    "Status": "CANDIDATE_SELECTION_COMPLETE",
+                    "Selected Candidates": [valid_candidate()],
+                },
+                observation_count=4,
+                interval_seconds=1,
+            )
+
+        self.assertEqual(result["Status"], "DETAILED_EVIDENCE_COMPLETE")
+        self.assertEqual(len(result["Observations"]["NIFTY03NOV2623000CE"]), 4)
+        self.assertEqual(kite.quote_calls, 5)
+        self.assertEqual(result["Rejected Observations"][0]["Attempt"], 1)
+
     def test_rejects_incorrect_raw_instrument_token(self):
         class WrongTokenKite(FakeKite):
+            def __init__(self):
+                super().__init__()
+                self.quote_calls = 0
+
             def quote(self, symbols):
+                self.quote_calls += 1
                 response = super().quote(symbols)
                 for quote in response.values():
                     quote["instrument_token"] = 99999
@@ -346,6 +418,7 @@ class TestB2CollectorSafety(unittest.TestCase):
         )
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
+        self.assertEqual(kite.quote_calls, 4)
 
     def test_rejects_missing_last_trade_timestamp(self):
         class MissingTimestampKite(FakeKite):
@@ -428,6 +501,57 @@ class TestB2CollectorSafety(unittest.TestCase):
             4,
         )
         self.assertEqual(result["Rejected Observations"], [])
+        self.assertFalse(result["Live Order"])
+        self.assertFalse(result["Paper Trade"])
+
+    def test_early_reversal_warning_does_not_interrupt_collection(self):
+        class SequencePriceKite(FakeKite):
+            def __init__(self):
+                super().__init__()
+                self.prices = iter([120.0, 122.0, 124.0, 121.0])
+
+            def quote(self, symbols):
+                response = super().quote(symbols)
+                price = next(self.prices)
+                for quote in response.values():
+                    quote["last_price"] = price
+                return response
+
+        kite = SequencePriceKite()
+        output = io.StringIO()
+
+        with patch.object(b2.time, "sleep"):
+            with redirect_stdout(output):
+                result = b2.collect_detailed_evidence(
+                    kite,
+                    {
+                        "Status": "CANDIDATE_SELECTION_COMPLETE",
+                        "Selected Candidates": [valid_candidate()],
+                    },
+                    observation_count=4,
+                    interval_seconds=1,
+                )
+
+        self.assertEqual(
+            result["Status"],
+            "DETAILED_EVIDENCE_COMPLETE",
+        )
+        self.assertEqual(
+            len(result["Observations"]["NIFTY03NOV2623000CE"]),
+            4,
+        )
+        self.assertIn(
+            "Direction Sequence: UP -> UP -> DOWN",
+            output.getvalue(),
+        )
+        self.assertIn(
+            "EARLY REVERSAL WARNING",
+            output.getvalue(),
+        )
+        self.assertIn(
+            "Diagnostic only; collection continues.",
+            output.getvalue(),
+        )
         self.assertFalse(result["Live Order"])
         self.assertFalse(result["Paper Trade"])
 
@@ -541,6 +665,9 @@ class TestB1ToB2Integration(unittest.TestCase):
         b2_candidate.update({
             "Ranking Score": 90.0,
             "Observations Since Evidence": 0,
+            "Current Movement %": 1.0,
+            "Current Velocity %/sec": 0.1,
+            "Current Acceleration %/sec2": 0.01,
         })
 
         b1_result = b1.select_candidates({
