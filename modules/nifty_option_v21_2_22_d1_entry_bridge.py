@@ -17,11 +17,13 @@ Safety:
 
 import math
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import Any, Dict
 
 
 LIVE_ORDER = False
 PAPER_TRADE = False
+MARKET_TIMEZONE = ZoneInfo('Asia/Kolkata')
 
 
 IDENTITY_FIELDS = (
@@ -30,7 +32,7 @@ IDENTITY_FIELDS = (
 )
 
 
-def _normalise_contract_identity(candidate):
+def _normalise_contract_identity(candidate, session_date):
     """Validate all seven fields and return a comparable identity tuple."""
     if not isinstance(candidate, dict):
         return None, "Candidate must be a dictionary."
@@ -46,16 +48,27 @@ def _normalise_contract_identity(candidate):
 
     expiry_value = candidate.get("Expiry")
     if isinstance(expiry_value, datetime):
-        expiry = expiry_value.date().isoformat()
+        parsed_expiry = expiry_value.date()
     elif isinstance(expiry_value, date):
-        expiry = expiry_value.isoformat()
+        parsed_expiry = expiry_value
     elif isinstance(expiry_value, str):
         expiry = expiry_value.strip()
+        try:
+            parsed_expiry = date.fromisoformat(expiry)
+        except ValueError:
+            return None, "Expiry must be a valid YYYY-MM-DD date."
+        if parsed_expiry.isoformat() != expiry:
+            return None, "Expiry must use YYYY-MM-DD format."
     else:
-        expiry = ""
-
-    if not expiry:
         return None, "Missing or invalid identity field: Expiry."
+
+    if parsed_expiry < session_date:
+        return None, (
+            f"Expired contract: expiry {parsed_expiry.isoformat()} "
+            f"is before session date {session_date.isoformat()}."
+        )
+
+    expiry = parsed_expiry.isoformat()
 
     strike = candidate.get("Strike")
     if isinstance(strike, bool) or not isinstance(strike, (int, float)):
@@ -86,10 +99,31 @@ def _normalise_contract_identity(candidate):
 
 def build_entry_bridge(
     final_evidence_result: Dict[str, Any],
+    session_date=None,
 ) -> Dict[str, Any]:
     """
-    Accept only candidates that passed V21.2.22-D.
+    Accept only candidates that passed V21.2.22-D and have
+    a valid expiry on or after the India market-session date.
     """
+
+    if session_date is None:
+        session_date = datetime.now(MARKET_TIMEZONE).date()
+    elif isinstance(session_date, datetime):
+        session_date = session_date.date()
+    elif isinstance(session_date, str):
+        try:
+            session_date = date.fromisoformat(session_date)
+        except ValueError:
+            session_date = None
+
+    if not isinstance(session_date, date):
+        return {
+            "Status": "ENTRY_BRIDGE_REJECTED",
+            "Reason": "Invalid session_date; expected YYYY-MM-DD.",
+            "Accepted Candidates": [],
+            "Live Order": False,
+            "Paper Trade": False,
+        }
 
     if final_evidence_result.get("Status") != (
         "FINAL_EVIDENCE_GATE_COMPLETE"
@@ -128,7 +162,7 @@ def build_entry_bridge(
     bridge_rejections = list(rejected)
 
     for candidate in accepted:
-        identity, error = _normalise_contract_identity(candidate)
+        identity, error = _normalise_contract_identity(candidate, session_date)
         if error:
             bridge_rejections.append({
                 "Trading Symbol": (

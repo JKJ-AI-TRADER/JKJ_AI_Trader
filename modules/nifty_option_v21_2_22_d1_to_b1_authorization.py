@@ -36,11 +36,13 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import Any, Dict
 
 
 LIVE_ORDER = False
 PAPER_TRADE = False
+MARKET_TIMEZONE = ZoneInfo('Asia/Kolkata')
 
 
 IDENTITY_FIELDS = (
@@ -49,8 +51,8 @@ IDENTITY_FIELDS = (
 )
 
 
-def _normalise_contract_identity(candidate):
-    """Validate all seven fields and return a comparable identity tuple."""
+def _normalise_contract_identity(candidate, session_date):
+    """Validate contract identity and reject malformed or expired contracts."""
     if not isinstance(candidate, dict):
         return None, "Candidate must be a dictionary."
 
@@ -65,16 +67,24 @@ def _normalise_contract_identity(candidate):
 
     expiry_value = candidate.get("Expiry")
     if isinstance(expiry_value, datetime):
-        expiry = expiry_value.date().isoformat()
+        expiry = expiry_value.date()
     elif isinstance(expiry_value, date):
-        expiry = expiry_value.isoformat()
+        expiry = expiry_value
     elif isinstance(expiry_value, str):
-        expiry = expiry_value.strip()
+        try:
+            expiry = date.fromisoformat(expiry_value.strip())
+        except ValueError:
+            return None, "Expiry must be a valid YYYY-MM-DD date."
+        if expiry.isoformat() != expiry_value.strip():
+            return None, "Expiry must use strict YYYY-MM-DD format."
     else:
-        expiry = ""
-
-    if not expiry:
         return None, "Missing or invalid identity field: Expiry."
+
+    if expiry < session_date:
+        return None, (
+            f"Expired contract: expiry {expiry.isoformat()} "
+            f"is before session date {session_date.isoformat()}."
+        )
 
     strike = candidate.get("Strike")
     if isinstance(strike, bool) or not isinstance(strike, (int, float)):
@@ -96,7 +106,7 @@ def _normalise_contract_identity(candidate):
         candidate["Underlying"].strip().upper(),
         candidate["Exchange"].strip().upper(),
         token,
-        expiry,
+        expiry.isoformat(),
         strike,
         option_type,
     ), None
@@ -106,6 +116,7 @@ def _normalise_contract_identity(candidate):
 def build_d1_authorized_b1_result(
     selected_qualification_result: Dict[str, Any],
     d1_result: Dict[str, Any],
+    session_date=None,
 ) -> Dict[str, Any]:
     """
     Restrict the existing B.1 selected qualification result to candidates
@@ -115,6 +126,24 @@ def build_d1_authorized_b1_result(
 
     D.1 is treated as the authorization boundary.
     """
+
+    if session_date is None:
+        session_date = datetime.now(MARKET_TIMEZONE).date()
+    elif isinstance(session_date, datetime):
+        session_date = session_date.date()
+    elif isinstance(session_date, str):
+        try:
+            session_date = date.fromisoformat(session_date.strip())
+        except ValueError:
+            session_date = None
+
+    if not isinstance(session_date, date):
+        return {
+            "Status": "D1_AUTHORIZATION_REJECTED",
+            "Reason": "Invalid session date; expected a valid YYYY-MM-DD date.",
+            "Live Order": LIVE_ORDER,
+            "Paper Trade": PAPER_TRADE,
+        }
 
     if not isinstance(selected_qualification_result, dict):
         return {
@@ -184,7 +213,7 @@ def build_d1_authorized_b1_result(
     invalid_d1_candidates = []
 
     for candidate in accepted_candidates:
-        identity, error = _normalise_contract_identity(candidate)
+        identity, error = _normalise_contract_identity(candidate, session_date)
         if error:
             invalid_d1_candidates.append({
                 "Trading Symbol": (
@@ -200,7 +229,7 @@ def build_d1_authorized_b1_result(
     rejected_candidates = []
 
     for candidate in b1_candidates:
-        identity, error = _normalise_contract_identity(candidate)
+        identity, error = _normalise_contract_identity(candidate, session_date)
         if error:
             rejected_candidates.append({
                 "Trading Symbol": (
