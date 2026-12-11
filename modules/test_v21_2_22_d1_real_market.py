@@ -14,6 +14,7 @@ Safety:
     No stop/target execution.
 """
 
+from modules.nifty_option_capital_policy import DEFAULT_CAPITAL_ALLOCATION
 from modules.jkj_daily_zerodha_auth import authenticate_today
 from modules.nifty_option_v21_2_19_persistent_observer import (
     run_persistent_observer,
@@ -30,6 +31,9 @@ from modules.nifty_option_v21_2_22_b1_candidate_selection import (
 from modules.nifty_option_v21_2_22_b2_detailed_evidence import (
     collect_detailed_evidence,
 )
+from modules.nifty_option_v21_2_22_b2_momentum_adapter import (
+    build_unified_observation_from_detailed_evidence,
+)
 from modules.nifty_option_v21_2_15_momentum_bridge import (
     evaluate_unified_observation_momentum,
 )
@@ -38,6 +42,9 @@ from modules.nifty_option_v21_2_22_b1_to_v21_2_16_adapter import (
 )
 from modules.nifty_option_v21_2_22_c_evidence_reconciliation import (
     reconcile_candidates,
+)
+from modules.nifty_option_v21_2_26_real_market_quality import (
+    evaluate_b2_market_quality,
 )
 from modules.nifty_option_v21_2_22_d_final_evidence_gate import (
     evaluate_final_evidence_gate,
@@ -188,8 +195,39 @@ def main():
     )
 
     # ---------------------------------------------------------
-    # 7. B.2 detailed evidence
+    # 7. Selected qualification + B.2 detailed evidence
     # ---------------------------------------------------------
+    selected_qualification = build_selected_qualification_result(
+        qualification_result=qualification_result,
+        selection_result=selection_result,
+    )
+
+    print(
+        "Selected Qualification Status:",
+        selected_qualification.get("Status"),
+    )
+
+    if selected_qualification.get("Status") != (
+        "CANDIDATE_QUALIFICATION_COMPLETE"
+    ):
+        raise RuntimeError(
+            "B.1 -> selected qualification adapter rejected selection: "
+            + str(selected_qualification.get("Reason"))
+        )
+
+    if selected_qualification.get(
+        "Rejected Selected Candidate Count"
+    ) != 0:
+        raise RuntimeError(
+            "B.1 selected candidates were rejected during "
+            "qualification restriction: "
+            + str(
+                selected_qualification.get(
+                    "Rejected Selected Candidates"
+                )
+            )
+        )
+
     detailed_evidence = collect_detailed_evidence(
         kite=kite,
         selection_result=selection_result,
@@ -203,11 +241,9 @@ def main():
     )
     print(
         "Detailed Evidence Candidates:",
-        len(
-            detailed_evidence.get(
-                "Results",
-                [],
-            )
+        detailed_evidence.get(
+            "Candidate Count",
+            0,
         ),
     )
     print()
@@ -215,14 +251,45 @@ def main():
     # ---------------------------------------------------------
     # 8. V12.6 momentum bridge
     # ---------------------------------------------------------
+    unified_observation = build_unified_observation_from_detailed_evidence(
+        detailed_evidence=detailed_evidence,
+        selection_result=selection_result,
+        selected_qualification=selected_qualification,
+    )
+
+    print(
+        "B.2 Adapter Status:",
+        unified_observation.get("Status")
+    )
+
+    if unified_observation.get("Status") != "UNIFIED_OBSERVATION_COMPLETE":
+        raise RuntimeError(
+            "B.2 -> V21.2.15 adapter rejected detailed evidence: "
+            + str(unified_observation.get("Reason"))
+        )
+
     momentum_result = evaluate_unified_observation_momentum(
-        detailed_evidence
+        unified_observation
     )
 
     print(
         "Momentum Status:",
         momentum_result.get("Status")
     )
+
+    print()
+    print("===== V21.2.15 PER-CONTRACT MOMENTUM DIAGNOSTIC =====")
+
+    for result in momentum_result.get("Results", []):
+        print()
+        print("Trading Symbol:", result.get("Trading Symbol"))
+        print("Status:", result.get("Status"))
+        print("Observation Count:", result.get("Observation Count"))
+        print("Movement Intervals:", result.get("Movement Intervals"))
+        print("Momentum Sequence:", result.get("Momentum Sequence"))
+        print("Momentum Evidence:", result.get("Momentum Evidence"))
+        print("Momentum Confirmation:", result.get("Momentum Confirmation"))
+
     print()
 
     # ---------------------------------------------------------
@@ -253,8 +320,37 @@ def main():
     # ---------------------------------------------------------
     # 10. V21.2.22-D final evidence gate
     # ---------------------------------------------------------
+    market_quality_result = evaluate_b2_market_quality(
+        detailed_evidence=detailed_evidence,
+        capital_allocation=DEFAULT_CAPITAL_ALLOCATION,
+    )
+
+    if not isinstance(market_quality_result, dict):
+        raise RuntimeError("V21.2.26 market-quality result is invalid.")
+
+    if market_quality_result.get("Status") != (
+        "B2_MARKET_QUALITY_COMPLETE"
+    ):
+        raise RuntimeError("V21.2.26 market-quality evaluation failed.")
+
+    if (
+        market_quality_result.get("Live Order") is not False
+        or market_quality_result.get("Paper Trade") is not False
+    ):
+        raise RuntimeError("V21.2.26 safety flags are not explicitly disabled.")
+
+    print(
+        "V21.2.26 Market Quality:",
+        market_quality_result.get("Status"),
+    )
+    print(
+        "Market Quality Candidate Count:",
+        market_quality_result.get("Candidate Count"),
+    )
+
     final_gate_result = evaluate_final_evidence_gate(
-        reconciliation_result
+        reconciliation_result,
+        market_quality_result,
     )
 
     print(
