@@ -20,6 +20,8 @@ No live orders.
 No external API.
 """
 
+import math
+
 
 # -----------------------------------------
 # ZERODHA / NSE COST CONSTANTS
@@ -80,77 +82,49 @@ def calculate_intraday_cost(
     # INPUT VALIDATION
     # -----------------------------------------
 
+    def invalid_input(reason):
+        return {
+            "Status": "INVALID",
+            "Trade Viable": False,
+            "Gross P&L": 0.0,
+            "Total Costs": 0.0,
+            "Net P&L": 0.0,
+            "Breakeven Price": 0.0,
+            "Reasons": [reason],
+            "Warnings": ["Invalid inputs cannot be used for trade evaluation."],
+        }
+
     try:
+        if any(isinstance(value, bool) for value in (
+            buy_price, sell_price, quantity
+        )):
+            return invalid_input("Boolean values are not valid trade inputs.")
 
         buy_price = float(buy_price)
         sell_price = float(sell_price)
-        quantity = int(quantity)
+        quantity_value = float(quantity)
 
-    except (
-        ValueError,
-        TypeError
-    ):
+    except (ValueError, TypeError, OverflowError):
+        return invalid_input("Trade inputs must be valid numeric values.")
 
-        return {
-            "Status": "INVALID",
-            "Trade Viable": False,
-            "Gross P&L": 0.0,
-            "Total Costs": 0.0,
-            "Net P&L": 0.0,
-            "Breakeven Price": 0.0,
-            "Reasons": [
-                "Invalid trade input."
-            ],
-            "Warnings": [
-                "Buy price, sell price and quantity "
-                "must be valid numbers."
-            ]
-        }
+    if not all(math.isfinite(value) for value in (
+        buy_price, sell_price, quantity_value
+    )):
+        return invalid_input("Trade inputs must be finite numbers.")
 
     if buy_price <= 0:
-
-        return {
-            "Status": "INVALID",
-            "Trade Viable": False,
-            "Gross P&L": 0.0,
-            "Total Costs": 0.0,
-            "Net P&L": 0.0,
-            "Breakeven Price": 0.0,
-            "Reasons": [
-                "Buy price must be greater than zero."
-            ],
-            "Warnings": []
-        }
+        return invalid_input("Buy price must be greater than zero.")
 
     if sell_price <= 0:
+        return invalid_input("Sell price must be greater than zero.")
 
-        return {
-            "Status": "INVALID",
-            "Trade Viable": False,
-            "Gross P&L": 0.0,
-            "Total Costs": 0.0,
-            "Net P&L": 0.0,
-            "Breakeven Price": 0.0,
-            "Reasons": [
-                "Sell price must be greater than zero."
-            ],
-            "Warnings": []
-        }
+    if quantity_value <= 0:
+        return invalid_input("Quantity must be greater than zero.")
 
-    if quantity <= 0:
+    if not quantity_value.is_integer():
+        return invalid_input("Fractional quantities are not permitted.")
 
-        return {
-            "Status": "INVALID",
-            "Trade Viable": False,
-            "Gross P&L": 0.0,
-            "Total Costs": 0.0,
-            "Net P&L": 0.0,
-            "Breakeven Price": 0.0,
-            "Reasons": [
-                "Quantity must be greater than zero."
-            ],
-            "Warnings": []
-        }
+    quantity = int(quantity_value)
 
     instrument_type = str(
         instrument_type

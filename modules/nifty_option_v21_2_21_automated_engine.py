@@ -2260,7 +2260,7 @@ def run_v21_2_21_automated_engine(
     unified_observation = (
         build_unified_observation_from_detailed_evidence(
             detailed_evidence,
-            selection_result,
+            combined_b2_selection,
             selected_qualification,
         )
     )

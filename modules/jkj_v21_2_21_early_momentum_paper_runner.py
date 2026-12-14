@@ -215,6 +215,17 @@ def run_early_momentum_paper_runner(
         print("Paper Handoff:", handoff_status or "NONE")
         print("Live Order:", result.get("Live Order", False))
 
+        unified_observation = result.get("Unified_Observation")
+        if isinstance(unified_observation, dict):
+            adapter_status = unified_observation.get("Status")
+            adapter_reason = unified_observation.get("Reason")
+
+            if adapter_status is not None:
+                print("B2 Momentum Adapter Status:", adapter_status)
+
+            if adapter_reason is not None:
+                print("B2 Momentum Adapter Reason:", adapter_reason)
+
         if paper_trade or handoff_status == "PAPER_HANDOFF_OPENED":
             print("AUTOMATIC PAPER TRADE OPENED")
             return {
