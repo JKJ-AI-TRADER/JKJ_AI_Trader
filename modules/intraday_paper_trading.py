@@ -86,6 +86,7 @@ def open_paper_trade(
     underlying=None,
     entry_time=None,
     instrument_token=None,
+    lot_size=None,
 ):
     """
     Open a new paper-trading position.
@@ -108,6 +109,7 @@ def open_paper_trade(
         entry_status=entry_status,
         entry_reason=entry_reason,
         instrument_token=instrument_token,
+        lot_size=lot_size,
     )
 
     # Preserve existing validation: invalid records do not reserve IDs.
@@ -301,6 +303,25 @@ def process_paper_exit(
             "Reason": "No valid open quantity remaining",
         }
 
+    instrument_type = str(trade.get("Instrument Type", "")).upper()
+    lot_size = trade.get("Lot Size")
+
+    if instrument_type in {"OPTION", "OPTIONS"}:
+        if isinstance(lot_size, bool) or not isinstance(lot_size, int) or lot_size <= 0:
+            restore_state()
+            return {"Status": "ERROR", "Reason": "Option trade has a missing or invalid stored lot size"}
+
+        original_quantity = trade.get("Original Quantity")
+        if (
+            isinstance(original_quantity, bool)
+            or not isinstance(original_quantity, int)
+            or original_quantity <= 0
+            or original_quantity % lot_size != 0
+            or current_quantity % lot_size != 0
+        ):
+            restore_state()
+            return {"Status": "ERROR", "Reason": "Option position quantities are not valid whole-lot multiples"}
+
     try:
         slicing_result = calculate_slice_plan(
             total_quantity=trade.get(
@@ -316,6 +337,8 @@ def process_paper_exit(
             volume_status=volume_status,
             underlying_status=underlying_status,
             structure_status=structure_status,
+            instrument_type=instrument_type or "EQUITY",
+            lot_size=lot_size,
         )
     except Exception:
         restore_state()
@@ -385,6 +408,13 @@ def process_paper_exit(
         return {
             "Status": "ERROR",
             "Reason": "Exit quantity is outside the valid open position",
+        }
+
+    if instrument_type == "OPTION" and exit_quantity % lot_size != 0:
+        restore_state()
+        return {
+            "Status": "ERROR",
+            "Reason": "Option SELL quantity must be a whole-lot multiple",
         }
 
     if gross_pnl is None:

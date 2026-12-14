@@ -16,6 +16,7 @@ def make_exit_qualification():
         "Expiry": "2026-09-24",
         "Strike": 25000,
         "Option Type": "CE",
+        "Lot Size": 25,
         "Entry Price": 103.0,
         "Stop Price": 100.0,
         "Target 1": 106.0,
@@ -38,6 +39,7 @@ def open_record(**overrides):
         "Symbol": "NIFTY26SEP25000CE",
         "Original Quantity": 75,
         "Current Quantity": 75,
+        "Lot Size": 25,
     }
     trade.update(overrides)
     return trade
@@ -100,6 +102,9 @@ class V153CoordinatorSafetyTests(unittest.TestCase):
         self.assertEqual(
             mocked_open.call_args.kwargs["instrument_token"],
             123456,
+        )
+        self.assertEqual(
+            mocked_open.call_args.kwargs["lot_size"], 25
         )
         self.assertEqual(
             result["Trade"]["Instrument Token"],

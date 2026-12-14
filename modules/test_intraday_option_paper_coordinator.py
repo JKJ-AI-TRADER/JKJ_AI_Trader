@@ -16,6 +16,9 @@ from modules.intraday_option_paper_coordinator import (
     open_option_paper_position
 )
 
+from unittest.mock import patch
+import modules.intraday_option_paper_coordinator as coordinator_module
+
 
 # ---------------------------------------------------------
 # TEST HELPERS
@@ -45,6 +48,28 @@ def no_trade_result():
     }
 
 
+def run_success_case(**arguments):
+    quantity = int(arguments["quantity"])
+    lot_size = arguments["lot_size"]
+
+    simulated_trade = {
+        "Status": "OPEN",
+        "Trade ID": "TEST-V9-SUCCESS",
+        "Lot Size": lot_size,
+        "Original Quantity": quantity,
+        "Current Quantity": quantity,
+    }
+
+    with patch.object(
+        coordinator_module,
+        "open_paper_trade",
+        return_value=simulated_trade,
+    ) as mocked_open:
+        result = open_option_paper_position(**arguments)
+
+    return result, mocked_open
+
+
 # ---------------------------------------------------------
 # TEST 1 — STRONG OPTION PAPER ENTRY
 # ---------------------------------------------------------
@@ -53,7 +78,7 @@ print()
 print("TEST 1 — STRONG OPTION PAPER ENTRY")
 print("-" * 55)
 
-result = open_option_paper_position(
+result, mocked_open = run_success_case(
     entry_result=strong_entry_result(),
     trading_symbol="NIFTY15SEP2623300CE",
     underlying="NIFTY",
@@ -62,6 +87,7 @@ result = open_option_paper_position(
     option_type="CE",
     entry_price=100.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=95.00,
     target_price=112.50,
 )
@@ -81,9 +107,17 @@ assert result["Trading Symbol"] == "NIFTY15SEP2623300CE"
 assert result["Option Type"] == "CE"
 assert result["Entry Price"] == 100.00
 assert result["Quantity"] == 75
+assert mocked_open.called
+assert mocked_open.call_args.kwargs["quantity"] == 75
+assert mocked_open.call_args.kwargs["lot_size"] == 25
+
 assert result["Stop Loss"] == 95.00
 assert result["Target Price"] == 112.50
 assert isinstance(result["Paper Trade"], dict)
+assert mocked_open.called
+assert mocked_open.call_args.kwargs["quantity"] == 75
+assert mocked_open.call_args.kwargs["lot_size"] == 25
+
 
 print("PASS")
 
@@ -96,7 +130,7 @@ print()
 print("TEST 2 — NORMAL OPTION PAPER ENTRY")
 print("-" * 55)
 
-result = open_option_paper_position(
+result, mocked_open = run_success_case(
     entry_result=normal_entry_result(),
     trading_symbol="NIFTY15SEP2623400PE",
     underlying="NIFTY",
@@ -105,6 +139,7 @@ result = open_option_paper_position(
     option_type="PE",
     entry_price=120.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=114.00,
     target_price=132.00,
 )
@@ -137,6 +172,7 @@ result = open_option_paper_position(
     option_type="CE",
     entry_price=100.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=95.00,
     target_price=112.50,
 )
@@ -168,6 +204,7 @@ result = open_option_paper_position(
     option_type="CE",
     entry_price=100.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=95.00,
     target_price=112.50,
 )
@@ -198,6 +235,7 @@ result = open_option_paper_position(
     option_type="XX",
     entry_price=100.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=95.00,
     target_price=112.50,
 )
@@ -260,6 +298,7 @@ result = open_option_paper_position(
     option_type="CE",
     entry_price=100.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=105.00,
     target_price=112.50,
 )
@@ -291,6 +330,7 @@ result = open_option_paper_position(
     option_type="CE",
     entry_price=100.00,
     quantity=75,
+    lot_size=25,
     stop_loss_price=95.00,
     target_price=98.00,
 )
@@ -324,6 +364,7 @@ def run_numeric_edge_case(**overrides):
         "option_type": "CE",
         "entry_price": 100.0,
         "quantity": 75,
+        "lot_size": 25,
         "stop_loss_price": 95.0,
         "target_price": 112.5,
     }
@@ -355,6 +396,10 @@ invalid_cases = [
     ("Fractional quantity", {"quantity": 65.5}),
     ("Zero quantity", {"quantity": 0}),
     ("Negative quantity", {"quantity": -5}),
+    ("Missing lot size", {"lot_size": None}),
+    ("Boolean lot size", {"lot_size": True}),
+    ("Zero lot size", {"lot_size": 0}),
+    ("Quantity not a lot multiple", {"quantity": 70}),
 ]
 
 for label, overrides in invalid_cases:
@@ -367,7 +412,7 @@ for label, overrides in invalid_cases:
     )
     print(f"PASS — {label}")
 
-result, mocked_open = run_numeric_edge_case(quantity=65.0)
+result, mocked_open = run_numeric_edge_case(quantity=65.0, lot_size=65)
 assert result["Decision"] == "PAPER TRADE OPENED", (
     f"Whole-number float quantity should be accepted: {result!r}"
 )
@@ -379,6 +424,7 @@ assert isinstance(result["Quantity"], int), (
 )
 assert mocked_open.called, "Expected valid input to reach the mocked engine"
 assert mocked_open.call_args.kwargs["quantity"] == 65
+assert mocked_open.call_args.kwargs["lot_size"] == 65
 print("PASS — whole-number float quantity normalized to integer")
 
 
@@ -418,6 +464,7 @@ with patch.object(
         option_type="CE",
         entry_price=100.00,
         quantity=75,
+        lot_size=25,
         stop_loss_price=95.00,
         target_price=112.50,
     )

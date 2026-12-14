@@ -57,6 +57,7 @@ def create_trade_record(
     entry_status=None,
     entry_reason=None,
     instrument_token=None,
+    lot_size=None,
 ):
     """
     Create a new trade record.
@@ -88,6 +89,25 @@ def create_trade_record(
             "Status": "ERROR",
             "Reason": "Quantity must be greater than zero",
         }
+
+    normalized_type = (
+        instrument_type.strip().upper()
+        if isinstance(instrument_type, str)
+        else ""
+    )
+
+    if normalized_type in {"OPTION", "OPTIONS"}:
+        lot_size = _coerce_whole_quantity(lot_size)
+        if lot_size is None or lot_size <= 0:
+            return {
+                "Status": "ERROR",
+                "Reason": "Option lot size must be a positive whole number",
+            }
+        if quantity % lot_size != 0:
+            return {
+                "Status": "ERROR",
+                "Reason": "Option quantity must be a multiple of lot size",
+            }
 
     if isinstance(entry_price, bool):
         return {
@@ -136,7 +156,10 @@ def create_trade_record(
         "Status": "OPEN",
 
         "Symbol": symbol,
-        "Instrument Type": instrument_type,
+        "Instrument Type": (
+            "OPTION" if normalized_type in {"OPTION", "OPTIONS"}
+            else instrument_type
+        ),
 
         "Expiry": expiry,
         "Strike": strike,
@@ -172,6 +195,9 @@ def create_trade_record(
 
     if instrument_token is not None:
         record["Instrument Token"] = instrument_token
+
+    if normalized_type in {"OPTION", "OPTIONS"}:
+        record["Lot Size"] = lot_size
 
     return record
 
@@ -390,6 +416,40 @@ def record_sell_event(
             "Status": "ERROR",
             "Reason": "Sell quantity exceeds current position",
         }
+
+    normalized_type = str(
+        trade.get("Instrument Type", "")
+    ).strip().upper()
+
+    if normalized_type in {"OPTION", "OPTIONS"}:
+        lot_size = _coerce_whole_quantity(trade.get("Lot Size"))
+        original_quantity = _coerce_whole_quantity(
+            trade.get("Original Quantity")
+        )
+
+        if lot_size is None or lot_size <= 0:
+            return {
+                "Status": "ERROR",
+                "Reason": "Option trade has missing or invalid stored lot size",
+            }
+
+        if original_quantity is None or original_quantity % lot_size != 0:
+            return {
+                "Status": "ERROR",
+                "Reason": "Original option quantity is not a whole lot multiple",
+            }
+
+        if current_quantity % lot_size != 0:
+            return {
+                "Status": "ERROR",
+                "Reason": "Current option quantity is not a whole lot multiple",
+            }
+
+        if quantity % lot_size != 0:
+            return {
+                "Status": "ERROR",
+                "Reason": "Option sell quantity must be a multiple of lot size",
+            }
 
     if timestamp is None:
         timestamp = datetime.now().strftime(

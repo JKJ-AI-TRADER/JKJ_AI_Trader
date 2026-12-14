@@ -34,6 +34,7 @@ def evaluate_exit_qualification(target_data):
         "Expiry",
         "Strike",
         "Option Type",
+        "Lot Size",
         "Option Direction",
         "Entry Qualification",
         "Entry Risk Context",
@@ -67,6 +68,17 @@ def evaluate_exit_qualification(target_data):
         return {
             "Status": "REJECTED",
             "Reason": "Instrument Token must be a positive integer",
+        }
+
+    lot_size = target_data["Lot Size"]
+    if (
+        not isinstance(lot_size, int)
+        or isinstance(lot_size, bool)
+        or lot_size <= 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": "Lot Size must be a positive integer",
         }
 
     entry_price = target_data["Entry Price"]
@@ -181,6 +193,7 @@ def evaluate_exit_qualification(target_data):
         "Expiry": target_data["Expiry"],
         "Strike": target_data["Strike"],
         "Option Type": target_data["Option Type"],
+        "Lot Size": lot_size,
 
         **(
             {"Instrument Token": instrument_token}

@@ -80,6 +80,7 @@ def handoff_to_v15_paper_trade(
         "Expiry",
         "Strike",
         "Option Type",
+        "Lot Size",
         "Entry Price",
         "Stop Price",
         "Target 1",
@@ -104,6 +105,21 @@ def handoff_to_v15_paper_trade(
         return _blocked(
             f"V14.5 qualification fields missing: {missing}"
         )
+
+    # Lot size must agree across V17.8, V14.5 and the requested quantity.
+    mapped_lot_size = mapped_entry.get("Lot Size")
+    qualification_lot_size = exit_qualification.get("Lot Size")
+
+    for value in (mapped_lot_size, qualification_lot_size):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value <= 0
+        ):
+            return _blocked("Lot Size must be a positive integer")
+
+    if mapped_lot_size != qualification_lot_size:
+        return _blocked("Lot Size mismatch between mapped entry and V14.5")
 
     # Instrument identity must agree across V17.8 and V14.5.
     mapped_has_token = "Instrument Token" in mapped_entry
@@ -182,6 +198,15 @@ def handoff_to_v15_paper_trade(
     ):
         return _blocked("Quantity must be a positive integer")
 
+    if quantity % mapped_lot_size != 0:
+        return _blocked("Quantity must be an exact multiple of Lot Size")
+
+    if (
+        payload.get("Lot Size") != mapped_lot_size
+        or isinstance(payload.get("Lot Size"), bool)
+    ):
+        return _blocked("V15 entry payload Lot Size mismatch")
+
     # V14.5 remains authoritative.
     # Do not replace its Entry Price with the V17.8 fill price.
     result = create_qualified_paper_trade(
@@ -189,6 +214,7 @@ def handoff_to_v15_paper_trade(
         quantity=quantity,
         trade_id=trade_id,
         entry_time=entry_time,
+        lot_size=mapped_lot_size,
     )
 
     if not isinstance(result, dict):
@@ -197,6 +223,16 @@ def handoff_to_v15_paper_trade(
         )
 
     if result.get("Status") == "PAPER_TRADE_OPENED":
+        returned_trade = result.get("Trade")
+        if (
+            not isinstance(returned_trade, dict)
+            or returned_trade.get("Lot Size") != mapped_lot_size
+            or isinstance(returned_trade.get("Lot Size"), bool)
+        ):
+            return _blocked(
+                "V15.3 returned a missing or mismatched Lot Size"
+            )
+
         return {
             "Status": "V17_8_7_PAPER_HANDOFF_COMPLETE",
             "Stage": "V15.3",
@@ -210,6 +246,7 @@ def handoff_to_v15_paper_trade(
             ],
             "Paper Fill Price": payload["Entry Price"],
             "Quantity": quantity,
+            "Lot Size": mapped_lot_size,
             "V15 Handoff": True,
             "V15 Call Permitted": True,
             "V11 Call Permitted": True,

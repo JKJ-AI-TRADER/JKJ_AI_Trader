@@ -14,6 +14,9 @@ from modules.nifty_option_paper_trade_coordinator import (
     create_qualified_paper_trade,
 )
 
+from unittest.mock import patch
+import modules.nifty_option_paper_trade_coordinator as coordinator_module
+
 
 def make_exit_qualification(
     entry_qualification="ENTRY_QUALIFIED",
@@ -29,6 +32,7 @@ def make_exit_qualification(
         "Expiry": "2026-09-24",
         "Strike": 25000,
         "Option Type": "CE",
+        "Lot Size": 25,
 
         "Entry Price": 103.0,
         "Stop Price": 100.0,
@@ -50,12 +54,31 @@ def make_exit_qualification(
 
 def test_qualified_setup():
 
-    result = create_qualified_paper_trade(
-        exit_qualification=make_exit_qualification(),
-        quantity=75,
-        trade_id="JKJ-V15-003",
-        entry_time="2026-09-17 15:15:00",
-    )
+    simulated_trade = {
+        "Status": "OPEN",
+        "Trade ID": "JKJ-V15-003",
+        "Symbol": "NIFTY26SEP25000CE",
+        "Entry Price": 103.0,
+        "Original Quantity": 75,
+        "Current Quantity": 75,
+        "Lot Size": 25,
+    }
+
+    with patch.object(
+        coordinator_module,
+        "open_paper_trade",
+        return_value=simulated_trade,
+    ) as mocked_open:
+        result = create_qualified_paper_trade(
+            exit_qualification=make_exit_qualification(),
+            quantity=75,
+            trade_id="JKJ-V15-003",
+            entry_time="2026-09-17 15:15:00",
+        )
+
+    assert mocked_open.called
+    assert mocked_open.call_args.kwargs["quantity"] == 75
+    assert mocked_open.call_args.kwargs["lot_size"] == 25
 
     print("Qualified Result:", result)
 
@@ -70,6 +93,7 @@ def test_qualified_setup():
     assert trade["Entry Price"] == 103.0
     assert trade["Original Quantity"] == 75
     assert trade["Current Quantity"] == 75
+    assert trade["Lot Size"] == 25
 
     print("Qualified Setup: PASS")
 

@@ -58,6 +58,8 @@ def calculate_slice_plan(
     volume_status="STRONG",
     underlying_status="SUPPORTIVE",
     structure_status="STRONG",
+    instrument_type="EQUITY",
+    lot_size=None,
 ):
     """
     Calculate a partial-exit plan for an open intraday position.
@@ -316,22 +318,58 @@ def calculate_slice_plan(
 
     if slice_percentage > 0:
 
-        proposed_quantity = int(
-            current_quantity * slice_percentage / 100
-        )
+        if str(instrument_type).upper() == "OPTION":
+            # Option positions must be sliced in whole Zerodha lots.
+            validated_lot_size = _coerce_whole_quantity(lot_size)
 
-        # Always exit at least one unit if slicing is required.
-        proposed_quantity = max(1, proposed_quantity)
+            if validated_lot_size is None or validated_lot_size <= 0:
+                return _no_trade_result(
+                    "Option lot size is missing or invalid"
+                )
 
-        # Never exceed current position.
-        proposed_quantity = min(
-            proposed_quantity,
-            current_quantity
-        )
+            if (
+                total_quantity % validated_lot_size != 0
+                or current_quantity % validated_lot_size != 0
+            ):
+                return _no_trade_result(
+                    "Option quantities must be whole multiples of lot size"
+                )
 
-        remaining_quantity = (
-            current_quantity - proposed_quantity
-        )
+            current_lots = current_quantity // validated_lot_size
+
+            # A single lot cannot be partially exited.
+            if current_lots < 2:
+                proposed_quantity = 0
+                remaining_quantity = current_quantity
+                decision = "HOLD POSITION"
+                reason = "One-lot option position cannot be partially exited"
+            else:
+                proposed_lots = int(
+                    current_lots * slice_percentage / 100
+                )
+
+                # Exit at least one lot, but retain at least one lot.
+                proposed_lots = max(1, proposed_lots)
+                proposed_lots = min(proposed_lots, current_lots - 1)
+
+                proposed_quantity = proposed_lots * validated_lot_size
+                remaining_quantity = current_quantity - proposed_quantity
+
+        else:
+            # Preserve the existing equity unit-based slicing behaviour.
+            proposed_quantity = int(
+                current_quantity * slice_percentage / 100
+            )
+
+            proposed_quantity = max(1, proposed_quantity)
+            proposed_quantity = min(
+                proposed_quantity,
+                current_quantity
+            )
+
+            remaining_quantity = (
+                current_quantity - proposed_quantity
+            )
 
     else:
         proposed_quantity = 0

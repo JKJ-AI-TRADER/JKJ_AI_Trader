@@ -25,6 +25,7 @@ def make_qualification():
         "Expiry": "2026-09-24",
         "Strike": 25000,
         "Option Type": "CE",
+        "Lot Size": 25,
 
         "Entry Price": 103.0,
         "Stop Price": 100.0,
@@ -76,6 +77,7 @@ def test_permitted_setup():
     assert result["Target 3"] == 112.0
 
     assert result["Quantity"] == 75
+    assert result["Lot Size"] == 25
 
     print("Permitted Setup: PASS")
 

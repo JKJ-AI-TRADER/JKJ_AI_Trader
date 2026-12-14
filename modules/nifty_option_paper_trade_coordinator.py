@@ -51,6 +51,7 @@ def create_qualified_paper_trade(
     quantity,
     trade_id,
     entry_time=None,
+    lot_size=None,
 ):
     """
     Create a V11 paper trade only when the complete
@@ -91,6 +92,52 @@ def create_qualified_paper_trade(
         }
 
     # -----------------------------------------------------
+    # Validate verified option lot size
+    # -----------------------------------------------------
+
+    qualified_lot_size = qualification.get("Lot Size")
+    if (
+        isinstance(qualified_lot_size, bool)
+        or not isinstance(qualified_lot_size, int)
+        or qualified_lot_size <= 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Stage": "V15.1",
+            "Reason": "Qualified Lot Size must be a positive integer",
+            "Paper Trade Qualification": qualification,
+        }
+
+    if lot_size is None:
+        lot_size = qualified_lot_size
+
+    if (
+        isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+        or lot_size != qualified_lot_size
+    ):
+        return {
+            "Status": "REJECTED",
+            "Stage": "V15.1",
+            "Reason": "Verified Lot Size mismatch",
+            "Paper Trade Qualification": qualification,
+        }
+
+    if (
+        isinstance(quantity, bool)
+        or not isinstance(quantity, int)
+        or quantity <= 0
+        or quantity % lot_size != 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Stage": "V15.1",
+            "Reason": "Quantity must be a positive multiple of Lot Size",
+            "Paper Trade Qualification": qualification,
+        }
+
+    # -----------------------------------------------------
     # V15.2 — entry preparation
     # -----------------------------------------------------
 
@@ -100,6 +147,17 @@ def create_qualified_paper_trade(
         trade_id=trade_id,
         entry_time=entry_time,
     )
+
+    if entry_request.get("Status") == "PREPARED" and (
+        entry_request.get("Lot Size") != lot_size
+        or isinstance(entry_request.get("Lot Size"), bool)
+    ):
+        return {
+            "Status": "REJECTED",
+            "Stage": "V15.2",
+            "Reason": "V15.2 did not preserve the verified Lot Size",
+            "Entry Request": entry_request,
+        }
 
     if entry_request.get("Status") != "PREPARED":
         return {
@@ -131,6 +189,7 @@ def create_qualified_paper_trade(
         option_type=entry_request["Option Type"],
         underlying=entry_request["Underlying"],
         entry_time=entry_request["Entry Time"],
+        lot_size=entry_request["Lot Size"],
         **(
             {"instrument_token": entry_request["Instrument Token"]}
             if "Instrument Token" in entry_request
@@ -173,6 +232,7 @@ def create_qualified_paper_trade(
         "Symbol": entry_request["Symbol"],
         "Original Quantity": entry_request["Quantity"],
         "Current Quantity": entry_request["Quantity"],
+        "Lot Size": entry_request["Lot Size"],
     }
 
     for field, expected_value in expected_fields.items():

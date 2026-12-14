@@ -33,6 +33,7 @@ def make_exit_qualification():
         "Expiry": "2026-09-24",
         "Strike": 25000,
         "Option Type": "CE",
+        "Lot Size": 25,
         "Entry Price": 103.0,
         "Stop Price": 100.0,
         "Target 1": 106.0,
@@ -72,6 +73,7 @@ trade = result["Trade"]
 
 assert trade["Status"] == "OPEN"
 assert trade["Current Quantity"] == 75
+assert trade["Lot Size"] == 25
 assert trade["Entry Price"] == 103.0
 
 print("V15 Paper Entry: PASS")

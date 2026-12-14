@@ -52,6 +52,7 @@ def evaluate_paper_trade_qualification(
         "Expiry",
         "Strike",
         "Option Type",
+        "Lot Size",
         "Entry Price",
         "Stop Price",
         "Target 1",
@@ -83,6 +84,17 @@ def evaluate_paper_trade_qualification(
         return {
             "Status": "REJECTED",
             "Reason": "Instrument Token must be a positive integer",
+        }
+
+    lot_size = exit_qualification["Lot Size"]
+    if (
+        not isinstance(lot_size, int)
+        or isinstance(lot_size, bool)
+        or lot_size <= 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": "Lot Size must be a positive integer",
         }
 
     # Controlled paper-trade permission
@@ -129,6 +141,7 @@ def evaluate_paper_trade_qualification(
         "Expiry": exit_qualification["Expiry"],
         "Strike": exit_qualification["Strike"],
         "Option Type": exit_qualification["Option Type"],
+        "Lot Size": lot_size,
 
         **(
             {"Instrument Token": instrument_token}

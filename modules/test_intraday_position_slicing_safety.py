@@ -74,5 +74,56 @@ class PositionSlicingSafetyTests(unittest.TestCase):
         self.assertEqual(result["Exit Quantity"], 0)
 
 
+    def test_one_lot_option_position_is_not_partially_exited(self):
+        result = plan(
+            total_quantity=65,
+            current_quantity=65,
+            instrument_type="OPTION",
+            lot_size=65,
+        )
+        self.assertEqual(result["Position Status"], "HOLD")
+        self.assertEqual(result["Exit Quantity"], 0)
+        self.assertEqual(result["Remaining Quantity"], 65)
+
+    def test_two_lot_option_position_exits_one_whole_lot(self):
+        result = plan(
+            total_quantity=130,
+            current_quantity=130,
+            instrument_type="OPTION",
+            lot_size=65,
+        )
+        self.assertEqual(result["Position Status"], "PARTIAL EXIT")
+        self.assertEqual(result["Exit Quantity"], 65)
+        self.assertEqual(result["Remaining Quantity"], 65)
+        self.assertEqual(result["Exit Quantity"] % 65, 0)
+        self.assertEqual(result["Remaining Quantity"] % 65, 0)
+
+    def test_invalid_option_lot_size_rejects_partial_exit(self):
+        for lot_size in (None, 0, -65, 65.5, True):
+            with self.subTest(lot_size=lot_size):
+                result = plan(
+                    total_quantity=130,
+                    current_quantity=130,
+                    instrument_type="OPTION",
+                    lot_size=lot_size,
+                )
+                self.assertEqual(result["Position Status"], "NO ACTION")
+                self.assertEqual(result["Exit Quantity"], 0)
+
+    def test_option_stop_loss_still_exits_entire_position(self):
+        result = plan(
+            total_quantity=130,
+            current_quantity=65,
+            current_price=97.0,
+            peak_price=101.0,
+            exit_signal="EXIT — STOP LOSS",
+            instrument_type="OPTION",
+            lot_size=65,
+        )
+        self.assertEqual(result["Position Status"], "FULL EXIT")
+        self.assertEqual(result["Exit Quantity"], 65)
+        self.assertEqual(result["Remaining Quantity"], 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

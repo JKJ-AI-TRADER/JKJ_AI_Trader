@@ -65,6 +65,7 @@ def create_v21_2_v14_5_paper_handoff(
     quantity,
     entry_time=None,
     instrument_token=None,
+    lot_size=None,
 ):
     """
     Convert one successful V21.2.17 contract into a controlled
@@ -128,6 +129,33 @@ def create_v21_2_v14_5_paper_handoff(
             "V15_BOUNDARY",
         )
 
+    if (
+        isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+    ):
+        return _blocked(
+            "Lot Size must be a positive integer",
+            "V21.2.17",
+        )
+
+    if quantity % lot_size != 0:
+        return _blocked(
+            "Quantity must be a multiple of the verified Lot Size",
+            "V21.2.17",
+        )
+
+    source_lot_size = risk_stop_targets_contract.get("Lot Size")
+    if source_lot_size is not None and (
+        isinstance(source_lot_size, bool)
+        or not isinstance(source_lot_size, int)
+        or source_lot_size != lot_size
+    ):
+        return _blocked(
+            "Contract Lot Size does not match verified Zerodha Lot Size",
+            "V21.2.17",
+        )
+
     if instrument_token is not None and (
         isinstance(instrument_token, bool)
         or not isinstance(instrument_token, int)
@@ -184,6 +212,7 @@ def create_v21_2_v14_5_paper_handoff(
 
     target_data = {
         "Status": "TARGETS_VALIDATED",
+        "Lot Size": lot_size,
 
         "Trading Symbol": risk_stop_targets_contract[
             "Trading Symbol"
@@ -299,6 +328,17 @@ def create_v21_2_v14_5_paper_handoff(
             ),
         }
 
+    if (
+        exit_qualification.get("Lot Size") != lot_size
+        or isinstance(exit_qualification.get("Lot Size"), bool)
+        or paper_trade_qualification.get("Lot Size") != lot_size
+        or isinstance(paper_trade_qualification.get("Lot Size"), bool)
+    ):
+        return _blocked(
+            "Lot Size was not preserved consistently by V14.5 and V15.1",
+            "V15.1",
+        )
+
     # ---------------------------------------------------------
     # Step 6 — Build V17.8.7 mapped-entry boundary
     # ---------------------------------------------------------
@@ -313,6 +353,7 @@ def create_v21_2_v14_5_paper_handoff(
         ],
 
         "Instrument Type": "OPTION",
+        "Lot Size": lot_size,
 
         "Underlying": exit_qualification[
             "Underlying"
@@ -449,6 +490,7 @@ def create_v21_2_v14_5_paper_handoff(
             "Trading Symbol"
         ],
         "Quantity": quantity,
+        "Lot Size": lot_size,
         **(
             {"Instrument Token": exit_qualification["Instrument Token"]}
             if "Instrument Token" in exit_qualification

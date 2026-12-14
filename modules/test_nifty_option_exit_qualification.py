@@ -11,6 +11,7 @@ def build_target_data():
         "Expiry": "2026-09-22",
         "Strike": 23300,
         "Option Type": "CE",
+        "Lot Size": 65,
 
         "Option Direction": "UP",
         "Entry Qualification": "ENTRY_QUALIFIED",
@@ -149,6 +150,22 @@ def test_invalid_input():
     assert result["Status"] == "REJECTED"
 
 
+def test_lot_size_is_preserved_and_validated():
+    data = build_target_data()
+    result = evaluate_exit_qualification(data)
+    assert result["Status"] == "EVALUATED"
+    assert result["Lot Size"] == 65
+
+    for invalid in (0, -1, True, False, 65.0, "65", None):
+        data = build_target_data()
+        data["Lot Size"] = invalid
+        assert evaluate_exit_qualification(data)["Status"] == "REJECTED"
+
+    data = build_target_data()
+    del data["Lot Size"]
+    assert evaluate_exit_qualification(data)["Status"] == "REJECTED"
+
+
 def test_valid_instrument_token_preserved():
     data = build_target_data()
     data["Instrument Token"] = 123456
@@ -190,6 +207,7 @@ if __name__ == "__main__":
     test_invalid_status()
     test_missing_field()
     test_invalid_input()
+    test_lot_size_is_preserved_and_validated()
     test_valid_instrument_token_preserved()
     test_invalid_instrument_tokens_rejected()
     test_legacy_input_without_instrument_token()

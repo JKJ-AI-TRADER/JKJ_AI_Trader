@@ -3,7 +3,7 @@ JKJ AI Trader
 V17.8.6 Tests - V15 Entry Boundary Validation
 """
 
-from nifty_option_v17_8_v15_entry_boundary import (
+from modules.nifty_option_v17_8_v15_entry_boundary import (
     validate_v15_entry_boundary,
 )
 
@@ -23,6 +23,7 @@ def valid_entry():
         "Entry Price": 305,
         "Qualified Entry Price": 300,
         "Quantity": 65,
+        "Lot Size": 65,
         "Stop Loss": 270,
         "Target": 330,
         "Target1": 330,
@@ -117,5 +118,28 @@ assert_blocked(validate_v15_entry_boundary(test))
 test = valid_entry()
 del test["Stop Loss"]
 assert_blocked(validate_v15_entry_boundary(test))
+
+# 16. Missing lot size
+test = valid_entry()
+del test["Lot Size"]
+assert_blocked(validate_v15_entry_boundary(test))
+
+# 17. Invalid lot sizes
+for invalid_lot_size in (0, -1, True, False, 65.0, "65", None):
+    test = valid_entry()
+    test["Lot Size"] = invalid_lot_size
+    assert_blocked(validate_v15_entry_boundary(test))
+
+# 18. Quantity must be a whole multiple of the lot size
+test = valid_entry()
+test["Quantity"] = 64
+assert_blocked(validate_v15_entry_boundary(test))
+
+# 19. Valid multiple lots are accepted
+test = valid_entry()
+test["Quantity"] = 130
+result = validate_v15_entry_boundary(test)
+assert result["Status"] == "V15_ENTRY_BOUNDARY_VALIDATED"
+assert result["V15 Entry Payload"]["Lot Size"] == 65
 
 print("ALL V17.8.6 TESTS PASSED")

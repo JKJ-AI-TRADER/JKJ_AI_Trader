@@ -374,6 +374,7 @@ def _validate_observed_quote(
         "Expiry": instrument.get("expiry"),
         "Strike": instrument.get("strike"),
         "Option Type": instrument.get("instrument_type"),
+        "Lot Size": instrument.get("lot_size"),
         "Volume": observed.get("Volume"),
         "Open Interest": observed.get("Open Interest"),
         "Last Trade Time": observed.get("Last Trade Time"),
@@ -475,6 +476,57 @@ def monitor_existing_paper_position(
     try:
         instrument = _find_exact_instrument(kite, identity)
         _validate_contract_identity(identity, instrument)
+
+        # -----------------------------------------
+        # VERIFIED LOT-SIZE AND QUANTITY BOUNDARY
+        # -----------------------------------------
+        stored_lot_size = paper_trade.get("Lot Size")
+        instrument_lot_size = instrument.get("lot_size")
+
+        if (
+            isinstance(stored_lot_size, bool)
+            or not isinstance(stored_lot_size, int)
+            or stored_lot_size <= 0
+            or isinstance(instrument_lot_size, bool)
+            or not isinstance(instrument_lot_size, int)
+            or instrument_lot_size <= 0
+        ):
+            return {
+                "Status": "MONITOR_BLOCKED_LOT_SIZE",
+                "Reason": "Stored or current Zerodha lot size is invalid.",
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        if stored_lot_size != instrument_lot_size:
+            return {
+                "Status": "MONITOR_BLOCKED_LOT_SIZE_MISMATCH",
+                "Reason": "Stored lot size differs from current Zerodha instrument mapping.",
+                "Stored Lot Size": stored_lot_size,
+                "Zerodha Lot Size": instrument_lot_size,
+                "Live Order": False,
+                "Paper Trade": False,
+            }
+
+        for quantity_field in ("Original Quantity", "Current Quantity"):
+            quantity_value = paper_trade.get(quantity_field)
+            if (
+                isinstance(quantity_value, bool)
+                or not isinstance(quantity_value, int)
+                or quantity_value <= 0
+                or quantity_value % stored_lot_size != 0
+            ):
+                return {
+                    "Status": "MONITOR_BLOCKED_LOT_QUANTITY",
+                    "Reason": (
+                        f"{quantity_field} must be a positive whole multiple "
+                        f"of lot size {stored_lot_size}."
+                    ),
+                    "Invalid Field": quantity_field,
+                    "Lot Size": stored_lot_size,
+                    "Live Order": False,
+                    "Paper Trade": False,
+                }
 
         exchange = {
             "NIFTY": "NFO",

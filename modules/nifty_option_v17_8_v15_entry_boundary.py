@@ -21,6 +21,7 @@ REQUIRED_FIELDS = {
     "Option Type",
     "Entry Price",
     "Quantity",
+    "Lot Size",
     "Stop Loss",
     "Target",
     "Target1",
@@ -111,6 +112,17 @@ def validate_v15_entry_boundary(mapped_entry):
         or quantity <= 0
     ):
         return _blocked("Quantity must be a positive integer")
+
+    lot_size = mapped_entry.get("Lot Size")
+    if (
+        not isinstance(lot_size, int)
+        or isinstance(lot_size, bool)
+        or lot_size <= 0
+    ):
+        return _blocked("Lot Size must be a positive integer")
+
+    if quantity % lot_size != 0:
+        return _blocked("Quantity must be an exact multiple of Lot Size")
 
     entry_price = mapped_entry.get("Entry Price")
 

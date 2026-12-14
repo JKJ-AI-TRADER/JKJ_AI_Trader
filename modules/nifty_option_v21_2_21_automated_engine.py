@@ -1137,6 +1137,7 @@ def _attempt_optional_paper_handoff(
         trade_id=paper_trade_id,
         quantity=paper_trade_quantity,
         instrument_token=evidence_token,
+        lot_size=lot_size,
     )
 
     if (
@@ -1159,6 +1160,8 @@ def _attempt_optional_paper_handoff(
         and trade.get("Symbol") == paper_trade_symbol
         and trade.get("Original Quantity") == paper_trade_quantity
         and not isinstance(trade.get("Original Quantity"), bool)
+        and trade.get("Lot Size") == lot_size
+        and not isinstance(trade.get("Lot Size"), bool)
         and trade.get("Instrument Token") == evidence_token
         and not isinstance(trade.get("Instrument Token"), bool)
     )

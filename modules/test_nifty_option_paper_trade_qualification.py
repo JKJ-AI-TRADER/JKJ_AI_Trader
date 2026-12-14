@@ -30,6 +30,7 @@ def make_exit_qualification(
         "Expiry": "2026-09-24",
         "Strike": 25000,
         "Option Type": "CE",
+        "Lot Size": 65,
 
         "Entry Price": 103.0,
         "Stop Price": 100.0,
@@ -111,6 +112,22 @@ def test_wrong_status():
     print("Wrong Status: PASS")
 
 
+def test_lot_size_is_preserved_and_validated():
+    data = make_exit_qualification()
+    result = evaluate_paper_trade_qualification(data)
+    assert result["Status"] == "QUALIFIED"
+    assert result["Lot Size"] == 65
+
+    for invalid in (0, -1, True, False, 65.0, "65", None):
+        data = make_exit_qualification()
+        data["Lot Size"] = invalid
+        assert evaluate_paper_trade_qualification(data)["Status"] == "REJECTED"
+
+    data = make_exit_qualification()
+    del data["Lot Size"]
+    assert evaluate_paper_trade_qualification(data)["Status"] == "REJECTED"
+
+
 def test_instrument_token_preserved():
     data = make_exit_qualification()
     data["Instrument Token"] = 123456
@@ -149,6 +166,7 @@ if __name__ == "__main__":
     test_conflicting_setup()
     test_invalid_input()
     test_wrong_status()
+    test_lot_size_is_preserved_and_validated()
     test_instrument_token_preserved()
     test_invalid_instrument_tokens_rejected()
     test_legacy_input_without_instrument_token()

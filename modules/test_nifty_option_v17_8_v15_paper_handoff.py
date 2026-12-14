@@ -35,6 +35,7 @@ def valid_mapped_entry():
         "Entry Price": 105.0,
         "Qualified Entry Price": 103.0,
         "Quantity": 65,
+        "Lot Size": 65,
         "Stop Loss": 100.0,
         "Target": 106.0,
         "Target1": 106.0,
@@ -63,6 +64,7 @@ def valid_v14_5_exit_qualification():
         "Expiry": "2026-09-24",
         "Strike": 25000,
         "Option Type": "CE",
+        "Lot Size": 65,
 
         "Entry Price": 103.0,
         "Stop Price": 100.0,

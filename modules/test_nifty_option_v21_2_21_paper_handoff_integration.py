@@ -460,6 +460,7 @@ class V2121PaperHandoffIntegrationTests(unittest.TestCase):
                     "Trade ID": "OFFLINE-TEST-001",
                     "Symbol": "NIFTYTEST",
                     "Original Quantity": 65,
+                    "Lot Size": 65,
                     "Instrument Token": 123456,
                 },
             },
@@ -486,6 +487,7 @@ class V2121PaperHandoffIntegrationTests(unittest.TestCase):
             trade_id="OFFLINE-TEST-001",
             quantity=65,
             instrument_token=123456,
+            lot_size=65,
         )
 
     def test_missing_downstream_instrument_token_rejected(self):

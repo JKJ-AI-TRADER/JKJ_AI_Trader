@@ -149,6 +149,27 @@ def prepare_paper_trade_entry(
         }
 
     # -----------------------------------------------------
+    # Validate option lot size and quantity multiple
+    # -----------------------------------------------------
+
+    lot_size = paper_trade_qualification.get("Lot Size")
+    if (
+        isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+    ):
+        return {
+            "Status": "REJECTED",
+            "Reason": "Lot Size must be a positive integer",
+        }
+
+    if quantity % lot_size != 0:
+        return {
+            "Status": "REJECTED",
+            "Reason": "Quantity must be an exact multiple of Lot Size",
+        }
+
+    # -----------------------------------------------------
     # Validate trade ID
     # -----------------------------------------------------
 
@@ -220,6 +241,8 @@ def prepare_paper_trade_entry(
         ],
 
         "Quantity": quantity,
+
+        "Lot Size": lot_size,
 
         "Stop Loss": paper_trade_qualification[
             "Stop Price"

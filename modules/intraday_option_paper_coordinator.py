@@ -35,6 +35,7 @@ def open_option_paper_position(
     quantity,
     stop_loss_price,
     target_price,
+    lot_size=None,
 ):
     """
     Open an option paper position only when the
@@ -105,6 +106,21 @@ def open_option_paper_position(
         }
 
     # -----------------------------------------
+    # VERIFIED OPTION LOT-SIZE VALIDATION
+    # -----------------------------------------
+
+    if (
+        isinstance(lot_size, bool)
+        or not isinstance(lot_size, int)
+        or lot_size <= 0
+    ):
+        return {
+            "Status": "INVALID",
+            "Decision": "NO TRADE",
+            "Reasons": ["A verified positive integer lot size is required."],
+        }
+
+    # -----------------------------------------
     # 3. NUMERIC VALIDATION
     # -----------------------------------------
 
@@ -157,6 +173,13 @@ def open_option_paper_position(
 
     quantity = int(normalized_quantity)
 
+    if quantity % lot_size != 0:
+        return {
+            "Status": "INVALID",
+            "Decision": "NO TRADE",
+            "Reasons": [f"Quantity must be a whole multiple of lot size {lot_size}."],
+        }
+
     if entry_price <= 0:
 
         return {
@@ -207,6 +230,7 @@ def open_option_paper_position(
     strike=strike,
     option_type=option_type,
     underlying=underlying,
+    lot_size=lot_size,
 )
 
     # -----------------------------------------

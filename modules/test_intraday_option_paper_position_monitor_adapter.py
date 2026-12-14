@@ -38,6 +38,7 @@ def make_open_trade(
         "Expiry": expiry,
         "Strike": strike,
         "Option Type": option_type,
+        "Lot Size": 65,
         "Entry Time": "2026-11-05T09:20:00+05:30",
         "Entry Price": 1600.0,
         "Current Price": 1600.0,
@@ -647,6 +648,83 @@ def test_real_bridge_movement_context_reaches_v10():
     )
 
 
+def test_lot_size_guards_block_v10_and_exit():
+    scenarios = [
+        (
+            "Zerodha lot-size mismatch",
+            {"Lot Size": 25},
+            65,
+            "MONITOR_BLOCKED_LOT_SIZE_MISMATCH",
+        ),
+        (
+            "Missing stored lot size",
+            {"Lot Size": None},
+            65,
+            "MONITOR_BLOCKED_LOT_SIZE",
+        ),
+        (
+            "Boolean stored lot size",
+            {"Lot Size": True},
+            65,
+            "MONITOR_BLOCKED_LOT_SIZE",
+        ),
+        (
+            "Zero stored lot size",
+            {"Lot Size": 0},
+            65,
+            "MONITOR_BLOCKED_LOT_SIZE",
+        ),
+        (
+            "Invalid original quantity",
+            {"Original Quantity": 64},
+            65,
+            "MONITOR_BLOCKED_LOT_QUANTITY",
+        ),
+        (
+            "Invalid current quantity",
+            {"Current Quantity": 64},
+            65,
+            "MONITOR_BLOCKED_LOT_QUANTITY",
+        ),
+    ]
+
+    for label, overrides, instrument_lot_size, expected_status in scenarios:
+        trade = make_open_trade()
+        trade.update(overrides)
+
+        instrument = make_instrument(lot_size=instrument_lot_size)
+        fake_kite = RecordingFakeKite(
+            instrument=instrument,
+            quote=make_quote(),
+            spot_symbol="NSE:NIFTY 50",
+        )
+
+        with patch(
+            "modules.intraday_option_paper_position_monitor_adapter."
+            "monitor_option_paper_position"
+        ) as mock_v10, patch(
+            "modules.intraday_option_paper_position_monitor_adapter."
+            "process_paper_exit"
+        ) as mock_exit:
+            result = monitor_existing_paper_position(
+                kite=fake_kite,
+                paper_trade=trade,
+                current_time=datetime(2026, 11, 5, 14, 0, 0),
+            )
+
+        assert result["Status"] == expected_status, (
+            f"{label}: expected {expected_status}, got {result!r}"
+        )
+        assert result["Live Order"] is False
+        assert result["Paper Trade"] is False
+        mock_v10.assert_not_called()
+        mock_exit.assert_not_called()
+
+        print(f"PASS: {label} blocked before V10 and exit processing.")
+
+
+
+
 if __name__ == "__main__":
     test_nifty_routes_to_nfo()
     test_banknifty_routes_to_nfo()
@@ -654,4 +732,5 @@ if __name__ == "__main__":
     test_unsupported_underlying_blocks_before_market_access()
     test_first_observation_blocks_before_v10()
     test_real_bridge_movement_context_reaches_v10()
+    test_lot_size_guards_block_v10_and_exit()
     print("ALL ADAPTER OFFLINE TESTS: PASS")

@@ -20,9 +20,10 @@ def make_open_trade():
         symbol="NIFTY-TEST",
         instrument_type="options",
         entry_price=100.0,
-        quantity=10,
+        quantity=130,
         stop_loss=95.0,
         target=110.0,
+        lot_size=65,
     )
     if not isinstance(trade, dict) or trade.get("Status") != "OPEN":
         raise AssertionError(f"Could not create offline test trade: {trade}")
@@ -115,6 +116,56 @@ class PaperTradingPriceSafetyTests(unittest.TestCase):
         result = update_paper_price(trade, 101.25)
         self.assertEqual(result["Status"], "UPDATED")
         self.assertEqual(trade["Current Price"], 101.25)
+
+
+    def test_option_exit_rejects_missing_lot_size_without_mutation(self):
+        trade = make_open_trade()
+        trade.pop("Lot Size", None)
+        before = copy.deepcopy(trade)
+
+        result = process_paper_exit(
+            trade=trade,
+            current_price=108.0,
+            exit_signal="WATCH — DETERIORATION WATCH",
+            momentum_status="WEAK",
+            volume_status="DECREASING",
+        )
+
+        self.assertEqual(result["Status"], "ERROR")
+        self.assertEqual(trade, before)
+
+    def test_option_exit_rejects_non_lot_remaining_quantity_without_mutation(self):
+        trade = make_open_trade()
+        trade["Current Quantity"] = 100
+        before = copy.deepcopy(trade)
+
+        result = process_paper_exit(
+            trade=trade,
+            current_price=108.0,
+            exit_signal="WATCH — DETERIORATION WATCH",
+            momentum_status="WEAK",
+            volume_status="DECREASING",
+        )
+
+        self.assertEqual(result["Status"], "ERROR")
+        self.assertEqual(trade, before)
+
+    def test_valid_option_partial_exit_sells_one_whole_lot(self):
+        trade = make_open_trade()
+
+        result = process_paper_exit(
+            trade=trade,
+            current_price=108.0,
+            exit_signal="WATCH — DETERIORATION WATCH",
+            momentum_status="WEAK",
+            volume_status="DECREASING",
+        )
+
+        self.assertEqual(result["Status"], "RECORDED")
+        self.assertEqual(result["Exit Quantity"], 65)
+        self.assertEqual(result["Remaining Quantity"], 65)
+        self.assertEqual(trade["Current Quantity"], 65)
+        self.assertEqual(trade["Lot Size"], 65)
 
 
 if __name__ == "__main__":
