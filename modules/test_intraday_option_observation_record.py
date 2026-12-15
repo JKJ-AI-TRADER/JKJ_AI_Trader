@@ -26,6 +26,7 @@ def make_valid_observation():
         "Trading Symbol": "NIFTY2691525000PE",
         "Instrument Token": 12125186,
         "Underlying": "NIFTY",
+        "Exchange": "NFO",
         "Current Price": 1646.35,
         "Open": 1530.95,
         "High": 1652.10,
@@ -46,10 +47,23 @@ def test_valid_observation():
     assert result["Status"] == "RECORDED"
     assert result["Data Status"] == "VALID"
     assert result["Trading Symbol"] == "NIFTY2691525000PE"
+    assert result["Exchange"] == "NFO"
     assert result["Current Price"] == 1646.35
 
     print("PASS: Valid observation is recorded.")
 
+
+
+def test_exchange_identity_is_preserved():
+    for exchange in ("NFO", "BFO"):
+        observation = make_valid_observation()
+        observation["Exchange"] = exchange
+        result = create_option_observation_record(observation)
+
+        assert result["Status"] == "RECORDED"
+        assert result["Exchange"] == exchange
+
+    print("PASS: NFO and BFO exchange identities are preserved.")
 
 def test_invalid_input():
     result = create_option_observation_record(
@@ -108,6 +122,7 @@ def run_all_tests():
     print("=" * 55)
 
     test_valid_observation()
+    test_exchange_identity_is_preserved()
     test_invalid_input()
     test_incomplete_observation()
     test_stale_observation()

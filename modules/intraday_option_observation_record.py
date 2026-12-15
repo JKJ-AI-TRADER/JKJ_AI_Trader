@@ -60,6 +60,9 @@ def create_option_observation_record(
         "Underlying": validated_option_data.get(
             "Underlying"
         ),
+        "Exchange": validated_option_data.get(
+            "Exchange"
+        ),
         "Current Price": validated_option_data.get(
             "Current Price"
         ),

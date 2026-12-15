@@ -46,6 +46,7 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
 
         self.assertIsInstance(result, dict)
         self.assertEqual(result["Underlying"], "NIFTY")
+        self.assertEqual(result["Exchange"], "NFO")
         self.assertEqual(result["Current Price"], 125.5)
 
     def test_banknifty_uses_nfo(self):
@@ -58,6 +59,7 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
 
         self.assertIsInstance(result, dict)
         self.assertEqual(result["Underlying"], "BANKNIFTY")
+        self.assertEqual(result["Exchange"], "NFO")
         self.assertEqual(result["Current Price"], 125.5)
 
     def test_sensex_uses_bfo(self):
@@ -70,6 +72,7 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
 
         self.assertIsInstance(result, dict)
         self.assertEqual(result["Underlying"], "SENSEX")
+        self.assertEqual(result["Exchange"], "BFO")
         self.assertEqual(result["Current Price"], 125.5)
 
     def test_finnifty_uses_nfo(self):
@@ -82,6 +85,7 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
 
         self.assertIsInstance(result, dict)
         self.assertEqual(result["Underlying"], "FINNIFTY")
+        self.assertEqual(result["Exchange"], "NFO")
         self.assertEqual(result["Current Price"], 125.5)
 
     def test_legacy_default_remains_nifty_nfo(self):
@@ -93,6 +97,7 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
 
         self.assertIsInstance(result, dict)
         self.assertEqual(result["Underlying"], "NIFTY")
+        self.assertEqual(result["Exchange"], "NFO")
         self.assertEqual(result["Current Price"], 125.5)
 
 

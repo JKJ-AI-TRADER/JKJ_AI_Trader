@@ -104,6 +104,7 @@ def adapt_zerodha_option_quote(
         "Trading Symbol": trading_symbol,
         "Instrument Token": instrument_token,
         "Underlying": underlying,
+        "Exchange": exchange,
         "Current Price": raw_data.get("last_price"),
         "Open": raw_data.get("ohlc", {}).get("open"),
         "High": raw_data.get("ohlc", {}).get("high"),
