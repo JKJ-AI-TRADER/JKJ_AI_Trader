@@ -22,6 +22,7 @@ Important:
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List
 
 
@@ -35,8 +36,9 @@ def _number(value: Any) -> float:
     try:
         if value is None or isinstance(value, bool):
             return 0.0
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+        return number if math.isfinite(number) else 0.0
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
@@ -128,8 +130,20 @@ def evaluate_candidate_market_quality(
 
     raw_lot_size = candidate.get("Lot Size")
     try:
-        lot_size = int(raw_lot_size)
-    except (TypeError, ValueError):
+        if isinstance(raw_lot_size, bool):
+            raise ValueError("Boolean is not a valid lot size")
+
+        numeric_lot_size = float(raw_lot_size)
+
+        if (
+            not math.isfinite(numeric_lot_size)
+            or numeric_lot_size <= 0
+            or not numeric_lot_size.is_integer()
+        ):
+            lot_size = 0
+        else:
+            lot_size = int(numeric_lot_size)
+    except (TypeError, ValueError, OverflowError):
         lot_size = 0
 
     capital = _number(capital_allocation)

@@ -59,5 +59,44 @@ class CandidateMarketQualityAllocationTests(unittest.TestCase):
         self.assertEqual(result["Ranking Score"], 85.0)
 
 
+    def test_fractional_lot_size_is_rejected(self):
+        candidate = make_candidate(1000.0)
+        candidate["Lot Size"] = 25.5
+
+        result = evaluate_candidate_market_quality(candidate)
+
+        self.assertEqual(result["Market Quality"], "INVALID_LOT_SIZE")
+        self.assertEqual(result["Lot Size"], 0)
+        self.assertFalse(result["Capital Feasible"])
+
+    def test_non_finite_lot_sizes_are_handled_safely(self):
+        for lot_size in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(lot_size=lot_size):
+                candidate = make_candidate(1000.0)
+                candidate["Lot Size"] = lot_size
+
+                result = evaluate_candidate_market_quality(candidate)
+
+                self.assertEqual(
+                    result["Market Quality"], "INVALID_LOT_SIZE"
+                )
+                self.assertEqual(result["Lot Size"], 0)
+                self.assertFalse(result["Capital Feasible"])
+
+    def test_non_finite_capital_uses_shared_default(self):
+        for capital in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(capital=capital):
+                result = evaluate_candidate_market_quality(
+                    make_candidate(1000.0),
+                    capital_allocation=capital,
+                )
+
+                self.assertEqual(
+                    result["Capital Allocation"],
+                    DEFAULT_CAPITAL_ALLOCATION,
+                )
+                self.assertTrue(result["Capital Feasible"])
+
+
 if __name__ == "__main__":
     unittest.main()
