@@ -147,6 +147,7 @@ def run_mocked_hold_path(
     expiry,
     option_type="PE",
     lot_size=65,
+    use_instrument_cache=False,
 ):
     trade = make_open_trade(
         underlying=underlying,
@@ -213,6 +214,7 @@ def run_mocked_hold_path(
     )
 
     observation_history = PositionObservationHistory()
+    instrument_cache = {} if use_instrument_cache else None
 
     first_observation = {
         "Status": "INSUFFICIENT_HISTORY",
@@ -266,6 +268,7 @@ def run_mocked_hold_path(
             underlying_status=None,
             structure_status=None,
             observation_history=observation_history,
+            **({"instrument_cache": instrument_cache} if instrument_cache is not None else {}),
         )
 
         assert first_result["Status"] == "INSUFFICIENT_HISTORY"
@@ -283,8 +286,15 @@ def run_mocked_hold_path(
             underlying_status=None,
             structure_status=None,
             observation_history=observation_history,
+            **({"instrument_cache": instrument_cache} if instrument_cache is not None else {}),
         )
 
+    if instrument_cache is not None:
+        assert fake_kite.instrument_segments == ["NFO"], (
+            "Expected one NFO instrument download across two monitoring cycles."
+        )
+    else:
+        assert fake_kite.instrument_segments == [exchange, exchange]
     assert second_result["Status"] == "PAPER_POSITION_MONITORED"
     assert second_result["Market Data Status"] == "VALID"
     assert second_result["Trading Symbol"] == trading_symbol
@@ -320,9 +330,10 @@ def test_nifty_routes_to_nfo():
         exchange="NFO",
         strike=25000.0,
         expiry="2026-11-03",
+        use_instrument_cache=True,
     )
 
-    assert fake_kite.instrument_segments == ["NFO", "NFO"]
+    assert fake_kite.instrument_segments == ["NFO"]
     assert fake_kite.quote_symbols == [
         ["NFO:NIFTY2691525000PE"],
         ["NFO:NIFTY2691525000PE"],

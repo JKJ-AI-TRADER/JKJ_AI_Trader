@@ -25,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 EXPECTED_EXCHANGES = {
     "NIFTY": "NFO",
     "BANKNIFTY": "NFO",
+    "FINNIFTY": "NFO",
     "SENSEX": "BFO",
 }
 

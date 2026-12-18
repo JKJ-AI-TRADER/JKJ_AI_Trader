@@ -51,6 +51,36 @@ from modules.nifty_option_contract_identity import (
     validate_observation_history,
 )
 
+from modules.jkj_multi_index_config import (
+    is_supported_underlying,
+)
+
+from modules.nifty_option_multi_index_movement_analyzer import (
+    analyze_multi_index_option_movement,
+)
+
+from modules.nifty_option_multi_index_interpretation import (
+    interpret_multi_index_movement_direction,
+    interpret_multi_index_movement_relationship,
+    interpret_multi_index_volume_oi_behavior,
+    combine_multi_index_movement_interpretation,
+    evaluate_multi_index_momentum_evidence,
+    evaluate_multi_index_momentum_confirmation,
+)
+
+
+def _evaluate_multi_index_interval(previous_observation, current_observation):
+    movement = analyze_multi_index_option_movement(
+        previous_observation, current_observation
+    )
+    direction = interpret_multi_index_movement_direction(movement)
+    volume_oi = interpret_multi_index_volume_oi_behavior(movement)
+    relationship = interpret_multi_index_movement_relationship(direction)
+    combined = combine_multi_index_movement_interpretation(
+        direction, volume_oi, relationship
+    )
+    return movement, direction, combined
+
 
 def evaluate_unified_observation_momentum(
     unified_observation_result,
@@ -191,6 +221,18 @@ def evaluate_unified_observation_momentum(
             "Instrument Token": validated_identity[3],
         }
 
+        if not is_supported_underlying(
+            str(result_identity.get("Underlying", "")).strip().upper()
+        ):
+            results.append({
+                **result_identity,
+                "Status": "NOT_EVALUATED",
+                "Reason": "Underlying is not an approved JKJ index.",
+                "Live Order": False,
+                "Paper Trade": False,
+            })
+            continue
+
         if len(observations) < 4:
             results.append({
                 **result_identity,
@@ -214,6 +256,7 @@ def evaluate_unified_observation_momentum(
             observations
         )
 
+        movement_results = []
         direction_results = []
         combined_results = []
 
@@ -231,26 +274,56 @@ def evaluate_unified_observation_momentum(
                 index
             ]
 
-            direction_result = _build_direction_result(
-                previous_observation,
-                current_observation,
-            )
+            underlying = str(
+                result_identity.get("Underlying", "")
+            ).strip().upper()
 
-            # Preserve every interval. Invalid intervals must
-            # not disappear and make non-consecutive movements
-            # appear to be consecutive.
-            direction_results.append(direction_result)
-
-            # Evaluate the matching combined interpretation for
-            # this exact interval, including rejected results.
-            combined_result = (
-                _build_combined_interpretation(
+            if underlying == "NIFTY":
+                movement_result = None
+                direction_result = _build_direction_result(
                     previous_observation,
                     current_observation,
                 )
-            )
+                combined_result = _build_combined_interpretation(
+                    previous_observation,
+                    current_observation,
+                )
+            else:
+                movement_result, direction_result, combined_result = (
+                    _evaluate_multi_index_interval(
+                        previous_observation,
+                        current_observation,
+                    )
+                )
 
+            # Preserve every interval, including rejected intervals.
+            # Invalid intervals must never be skipped.
+            movement_results.append(movement_result)
+            direction_results.append(direction_result)
             combined_results.append(combined_result)
+
+        interval_diagnostics = [
+            {
+                "Interval": interval_index,
+                "Previous Timestamp": observations[interval_index - 1].get(
+                    "Timestamp",
+                    observations[interval_index - 1].get(
+                        "Observation Timestamp"
+                    ),
+                ),
+                "Current Timestamp": observations[interval_index].get(
+                    "Timestamp",
+                    observations[interval_index].get(
+                        "Observation Timestamp"
+                    ),
+                ),
+                "Movement Result": movement_results[interval_index - 1],
+                "Direction Result": direction_result,
+                "Combined Result": combined_results[interval_index - 1],
+            }
+            for interval_index, direction_result
+            in enumerate(direction_results, start=1)
+        ]
 
         # -----------------------------------------------------
         # V12.6 Momentum
@@ -294,6 +367,7 @@ def evaluate_unified_observation_momentum(
                 ),
                 "Movement Quality": movement_quality,
                 "Momentum Sequence": momentum_sequence,
+                "Interval Diagnostics": interval_diagnostics,
                 "Live Order": False,
                 "Paper Trade": False,
             })
@@ -324,24 +398,33 @@ def evaluate_unified_observation_momentum(
                 "Movement Quality": movement_quality,
                 "Momentum Sequence": momentum_sequence,
                 "Latest Combined Interpretation": latest_combined,
+                "Interval Diagnostics": interval_diagnostics,
                 "Live Order": False,
                 "Paper Trade": False,
             })
 
             continue
 
-        momentum_evidence = (
-            evaluate_momentum_evidence(
+        underlying = str(
+            result_identity.get("Underlying", "")
+        ).strip().upper()
+
+        if underlying == "NIFTY":
+            momentum_evidence = evaluate_momentum_evidence(
                 latest_combined
             )
-        )
-
-        momentum_confirmation = (
-            evaluate_momentum_confirmation(
+            momentum_confirmation = evaluate_momentum_confirmation(
                 momentum_evidence,
                 momentum_sequence,
             )
-        )
+        else:
+            momentum_evidence = evaluate_multi_index_momentum_evidence(
+                latest_combined
+            )
+            momentum_confirmation = evaluate_multi_index_momentum_confirmation(
+                momentum_evidence,
+                momentum_sequence,
+            )
 
         results.append({
             **result_identity,
@@ -367,6 +450,8 @@ def evaluate_unified_observation_momentum(
             "Momentum Sequence": (
                 momentum_sequence
             ),
+
+            "Interval Diagnostics": interval_diagnostics,
 
             "Momentum Confirmation": (
                 momentum_confirmation

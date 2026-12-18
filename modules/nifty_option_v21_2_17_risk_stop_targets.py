@@ -229,6 +229,43 @@ def evaluate_real_market_risk_stop_targets(
             })
             continue
 
+        decision_status = decision_item.get("Status")
+        entry_qualification = decision_item.get(
+            "Entry Qualification"
+        )
+
+        # Preserve decision-stage rejections without risk evaluation.
+        if decision_status == "REJECTED":
+            preserved = dict(decision_item)
+            preserved["Decision Status"] = decision_status
+            preserved["Risk Evaluation Status"] = (
+                "NOT_ATTEMPTED_DECISION_REJECTED"
+            )
+            preserved["Live Order"] = False
+            preserved["Paper Trade"] = False
+            results.append(preserved)
+            continue
+
+        # Only explicitly qualified decision records enter risk.
+        if (
+            decision_status != "DECISION_ENTRY_EVALUATED"
+            or entry_qualification != "ENTRY_QUALIFIED"
+        ):
+            preserved = dict(decision_item)
+            preserved["Decision Status"] = decision_status
+            preserved["Risk Evaluation Status"] = (
+                "NOT_ATTEMPTED_ENTRY_NOT_QUALIFIED"
+                if (
+                    decision_status == "DECISION_ENTRY_EVALUATED"
+                    and entry_qualification == "ENTRY_NOT_QUALIFIED"
+                )
+                else "NOT_ATTEMPTED_INVALID_DECISION_STATE"
+            )
+            preserved["Live Order"] = False
+            preserved["Paper Trade"] = False
+            results.append(preserved)
+            continue
+
         contract_data = _base_contract_data(
             decision_item
         )

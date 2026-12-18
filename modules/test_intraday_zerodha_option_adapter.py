@@ -88,6 +88,18 @@ class TestZerodhaOptionAdapter(unittest.TestCase):
         self.assertEqual(result["Exchange"], "NFO")
         self.assertEqual(result["Current Price"], 125.5)
 
+    def test_naive_trade_time_is_interpreted_as_ist(self):
+        quote = make_quote("NFO", "NIFTY26NOV25000CE")
+        quote["NFO:NIFTY26NOV25000CE"]["last_trade_time"] = "2026-11-10 09:20:00"
+        result = adapt_zerodha_option_quote(quote, "NIFTY26NOV25000CE", 12345)
+        self.assertEqual(result["Last Trade Time"], "2026-11-10T09:20:00+05:30")
+
+    def test_aware_utc_trade_time_is_converted_to_ist(self):
+        quote = make_quote("NFO", "NIFTY26NOV25000CE")
+        quote["NFO:NIFTY26NOV25000CE"]["last_trade_time"] = "2026-11-10T03:50:00+00:00"
+        result = adapt_zerodha_option_quote(quote, "NIFTY26NOV25000CE", 12345)
+        self.assertEqual(result["Last Trade Time"], "2026-11-10T09:20:00+05:30")
+
     def test_legacy_default_remains_nifty_nfo(self):
         result = adapt_zerodha_option_quote(
             make_quote("NFO", "NIFTY26NOV25000CE"),

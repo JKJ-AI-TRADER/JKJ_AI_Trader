@@ -333,3 +333,48 @@ assert missing_exchange_result["Status"] == "NO MATCH"
 assert missing_exchange_result["Matched Count"] == 0
 assert missing_exchange_result["Unmatched Count"] == 1
 print("PASS — candidate without exchange rejected")
+
+# ---------------------------------------------------------
+# TEST 10 — FINNIFTY GENERIC MATCH
+# ---------------------------------------------------------
+
+print()
+print("TEST 10 — FINNIFTY GENERIC MATCH")
+print("-" * 41)
+
+finnifty_candidate = [{
+    "Underlying": "FINNIFTY",
+    "Expiry": "2030-01-01",
+    "Strike": 26000,
+    "Option Type": "CE",
+    "Exchange": "NFO",
+}]
+
+finnifty_record = [{
+    "name": "FINNIFTY",
+    "expiry": "2030-01-01",
+    "strike": 26000,
+    "instrument_type": "CE",
+    "tradingsymbol": "FINNIFTY30JAN26000CE",
+    "instrument_token": 444444,
+    "lot_size": 40,
+    "exchange": "NFO",
+}]
+
+finnifty_result = map_option_contracts(
+    finnifty_candidate,
+    finnifty_record
+)
+
+assert finnifty_result["Status"] == "READY"
+assert finnifty_result["Matched Count"] == 1
+
+finnifty_contract = finnifty_result["Matched Contracts"][0]
+
+assert finnifty_contract["Underlying"] == "FINNIFTY"
+assert finnifty_contract["Exchange"] == "NFO"
+assert finnifty_contract["Instrument Token"] == 444444
+assert finnifty_contract["Lot Size"] == 40
+
+print("PASS — FINNIFTY matched on NFO")
+print("PASS — Lot size sourced from instrument record")

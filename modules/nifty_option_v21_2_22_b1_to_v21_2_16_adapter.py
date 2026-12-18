@@ -31,11 +31,109 @@ Architecture:
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict
+
+from modules.jkj_multi_index_config import expected_exchange
 
 
 LIVE_ORDER = False
 PAPER_TRADE = False
+
+
+IDENTITY_FIELDS = (
+    "Trading Symbol",
+    "Underlying",
+    "Exchange",
+    "Instrument Token",
+    "Expiry",
+    "Strike",
+    "Option Type",
+)
+
+
+def _normalise_contract_identity(candidate):
+    """Validate the complete seven-field broker contract identity."""
+    if not isinstance(candidate, dict):
+        return None, "Candidate must be a dictionary."
+
+    for field in IDENTITY_FIELDS:
+        if field not in candidate or candidate[field] in (None, ""):
+            return None, f"Missing identity field: {field}."
+
+    symbol = candidate["Trading Symbol"]
+    underlying = candidate["Underlying"]
+    exchange = candidate["Exchange"]
+
+    if not isinstance(symbol, str) or not symbol.strip():
+        return None, "Trading Symbol must be a non-empty string."
+    if not isinstance(underlying, str) or not underlying.strip():
+        return None, "Underlying must be a non-empty string."
+    if not isinstance(exchange, str) or not exchange.strip():
+        return None, "Exchange must be a non-empty string."
+
+    symbol = symbol.strip()
+    underlying = underlying.strip().upper()
+    exchange = exchange.strip().upper()
+
+    expected = expected_exchange(underlying)
+    if expected is None:
+        return None, f"Unsupported underlying: {underlying}."
+    if exchange != expected:
+        return None, (
+            f"Exchange mismatch for {underlying}: "
+            f"expected {expected}, received {exchange}."
+        )
+
+    token = candidate["Instrument Token"]
+    if isinstance(token, bool) or not isinstance(token, int) or token <= 0:
+        return None, "Instrument Token must be a positive integer."
+
+    expiry_value = candidate["Expiry"]
+    if isinstance(expiry_value, str):
+        expiry = expiry_value.strip()
+    elif hasattr(expiry_value, "isoformat"):
+        expiry = expiry_value.isoformat()
+    else:
+        expiry = ""
+
+    if not expiry:
+        return None, "Expiry must be a non-empty string or date."
+
+    strike = candidate["Strike"]
+    if isinstance(strike, bool) or not isinstance(strike, (int, float)):
+        return None, "Strike must be a positive finite number."
+
+    strike = float(strike)
+    if not math.isfinite(strike) or strike <= 0:
+        return None, "Strike must be a positive finite number."
+
+    option_type = candidate["Option Type"]
+    if not isinstance(option_type, str):
+        return None, "Option Type must be CE or PE."
+    option_type = option_type.strip().upper()
+    if option_type not in {"CE", "PE"}:
+        return None, "Option Type must be CE or PE."
+
+    return (
+        symbol,
+        underlying,
+        exchange,
+        token,
+        expiry,
+        strike,
+        option_type,
+    ), None
+
+
+def _adapter_rejected(reason):
+    return {
+        "Status": "REJECTED",
+        "Reason": reason,
+        "Live Order": LIVE_ORDER,
+        "Paper Trade": PAPER_TRADE,
+    }
+
 
 
 def build_selected_qualification_result(
@@ -121,27 +219,39 @@ def build_selected_qualification_result(
             "Paper Trade": PAPER_TRADE,
         }
 
-    selected_symbols = []
+    selected_by_symbol = {}
 
     for candidate in selected_candidates:
-        if not isinstance(candidate, dict):
-            continue
+        identity, error = _normalise_contract_identity(candidate)
+        if error is not None:
+            return _adapter_rejected(
+                "Selected candidate identity validation failed: " + error
+            )
 
-        symbol = candidate.get("Trading Symbol")
+        symbol = identity[0]
+        if symbol in selected_by_symbol:
+            return _adapter_rejected(
+                f"Duplicate selected Trading Symbol detected: {symbol}."
+            )
 
-        if symbol and symbol not in selected_symbols:
-            selected_symbols.append(symbol)
+        selected_by_symbol[symbol] = (candidate, identity)
 
     qualified_by_symbol = {}
 
     for candidate in qualified_candidates:
-        if not isinstance(candidate, dict):
-            continue
+        identity, error = _normalise_contract_identity(candidate)
+        if error is not None:
+            return _adapter_rejected(
+                "Qualified candidate identity validation failed: " + error
+            )
 
-        symbol = candidate.get("Trading Symbol")
+        symbol = identity[0]
+        if symbol in qualified_by_symbol:
+            return _adapter_rejected(
+                f"Duplicate qualified Trading Symbol detected: {symbol}."
+            )
 
-        if symbol:
-            qualified_by_symbol[symbol] = candidate
+        qualified_by_symbol[symbol] = (candidate, identity)
 
     restricted_candidates = []
     rejected_selections = []
@@ -303,37 +413,32 @@ def build_selected_qualification_result(
 
         return record, None
 
-    for symbol in selected_symbols:
-        candidate = qualified_by_symbol.get(symbol)
+    for symbol, (selected_candidate, selected_identity) in (
+        selected_by_symbol.items()
+    ):
+        qualified_entry = qualified_by_symbol.get(symbol)
 
-        if candidate is not None:
-            restricted_candidates.append(candidate)
+        if qualified_entry is not None:
+            qualified_candidate, qualified_identity = qualified_entry
+
+            if selected_identity != qualified_identity:
+                return _adapter_rejected(
+                    "Selected candidate identity does not match the "
+                    f"qualified candidate for Trading Symbol {symbol}."
+                )
+
+            restricted_candidates.append(qualified_candidate)
             continue
 
-        # Candidate was not in the current V21.2.20 qualified
-        # universe. Try the controlled progressive bridge using
-        # the evidence already produced by B.1.
-        selected_candidate = next(
-            (
-                item
-                for item in selected_candidates
-                if isinstance(item, dict)
-                and item.get("Trading Symbol") == symbol
-            ),
-            None,
-        )
-
+        # A genuinely new B.1 candidate may use the progressive bridge.
+        # Its complete identity has already been validated above.
         progressive_candidate, progressive_reason = (
             _progressive_qualification(selected_candidate)
         )
 
         if progressive_candidate is not None:
-            restricted_candidates.append(
-                progressive_candidate
-            )
-            progressive_candidates.append(
-                progressive_candidate
-            )
+            restricted_candidates.append(progressive_candidate)
+            progressive_candidates.append(progressive_candidate)
             continue
 
         rejected_selections.append({

@@ -167,9 +167,14 @@ def _trade_identity(trade: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+INSTRUMENT_CACHE_TTL_SECONDS = 15 * 60
+
+
 def _find_exact_instrument(
     kite,
     identity: Dict[str, Any],
+    current_time: datetime,
+    instrument_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     exchange = {
         "NIFTY": "NFO",
@@ -182,7 +187,33 @@ def _find_exact_instrument(
             f"Unsupported underlying: {identity['Underlying']}."
         )
 
-    instruments = kite.instruments(exchange)
+    instruments = None
+
+    if instrument_cache is not None:
+        cached = instrument_cache.get(exchange)
+        if isinstance(cached, dict):
+            fetched_at = cached.get("Fetched At")
+            cached_instruments = cached.get("Instruments")
+            if (
+                isinstance(fetched_at, datetime)
+                and fetched_at.tzinfo is not None
+                and isinstance(cached_instruments, list)
+            ):
+                age_seconds = (current_time - fetched_at).total_seconds()
+                if 0 <= age_seconds <= INSTRUMENT_CACHE_TTL_SECONDS:
+                    instruments = cached_instruments
+
+    if instruments is None:
+        instruments = kite.instruments(exchange)
+        if not isinstance(instruments, list):
+            raise ValueError(
+                f"{exchange} instruments response must be a list."
+            )
+        if instrument_cache is not None:
+            instrument_cache[exchange] = {
+                "Fetched At": current_time,
+                "Instruments": instruments,
+            }
 
     if not isinstance(instruments, list):
         raise ValueError(
@@ -410,6 +441,7 @@ def monitor_existing_paper_position(
     underlying_status: Optional[str] = None,
     structure_status: Optional[str] = None,
     observation_history: Optional[PositionObservationHistory] = None,
+    instrument_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Monitor one recovered OPEN paper position.
@@ -474,7 +506,12 @@ def monitor_existing_paper_position(
         }
 
     try:
-        instrument = _find_exact_instrument(kite, identity)
+        instrument = _find_exact_instrument(
+            kite,
+            identity,
+            current_time,
+            instrument_cache=instrument_cache,
+        )
         _validate_contract_identity(identity, instrument)
 
         # -----------------------------------------

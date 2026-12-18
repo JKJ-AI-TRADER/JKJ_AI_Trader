@@ -158,6 +158,58 @@ def main():
     # Offline regression: invalid observations must be rejected safely.
     import copy
 
+    # Regression 1: decision-stage rejection must not enter risk.
+    rejected_decision = copy.deepcopy(decision_entry_result)
+    rejected_decision["Results"][0] = {
+        "Status": "REJECTED",
+        "Stage": "DECISION_IDENTITY",
+        "Reason": "Test decision rejection",
+    }
+
+    rejected_result = evaluate_real_market_risk_stop_targets(
+        rejected_decision,
+        unified_observation_result,
+    )
+
+    rejected_item = rejected_result["Results"][0]
+
+    assert rejected_item["Status"] == "REJECTED"
+    assert rejected_item["Reason"] == "Test decision rejection"
+    assert rejected_item["Risk Evaluation Status"] == (
+        "NOT_ATTEMPTED_DECISION_REJECTED"
+    )
+    assert "Stop Price" not in rejected_item
+    assert rejected_item["Live Order"] is False
+    assert rejected_item["Paper Trade"] is False
+
+    # Regression 2: evaluated but unqualified entry must not enter risk.
+    unqualified_decision = copy.deepcopy(decision_entry_result)
+    unqualified_decision["Results"][0]["Entry Qualification"] = (
+        "ENTRY_NOT_QUALIFIED"
+    )
+
+    unqualified_result = evaluate_real_market_risk_stop_targets(
+        unqualified_decision,
+        unified_observation_result,
+    )
+
+    unqualified_item = unqualified_result["Results"][0]
+
+    assert unqualified_item["Status"] == (
+        "DECISION_ENTRY_EVALUATED"
+    )
+    assert unqualified_item["Risk Evaluation Status"] == (
+        "NOT_ATTEMPTED_ENTRY_NOT_QUALIFIED"
+    )
+    assert unqualified_item["Entry Qualification"] == (
+        "ENTRY_NOT_QUALIFIED"
+    )
+    assert "Stop Price" not in unqualified_item
+    assert unqualified_item["Live Order"] is False
+    assert unqualified_item["Paper Trade"] is False
+
+    print("Decision-to-risk handoff regressions: PASS")
+
     # Full contract identity mismatch must reject BEFORE stop/target output.
     for field, wrong_value in (
         ("Exchange", "BFO"),

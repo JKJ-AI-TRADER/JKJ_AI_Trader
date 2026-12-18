@@ -15,6 +15,27 @@ This module does NOT:
 """
 
 
+from datetime import datetime, timedelta, timezone
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def _normalize_last_trade_time(value):
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return value
+    else:
+        return value
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=IST)
+    else:
+        parsed = parsed.astimezone(IST)
+    return parsed.isoformat()
+
+
 def adapt_zerodha_option_quote(
     quote_response,
     trading_symbol,
@@ -112,5 +133,5 @@ def adapt_zerodha_option_quote(
         "Previous Close": raw_data.get("ohlc", {}).get("close"),
         "Volume": raw_data.get("volume"),
         "Open Interest": raw_data.get("oi"),
-        "Last Trade Time": raw_data.get("last_trade_time"),
+        "Last Trade Time": _normalize_last_trade_time(raw_data.get("last_trade_time")),
     }

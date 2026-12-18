@@ -247,6 +247,7 @@ def run_automatic_paper_session() -> None:
     # position-observation history for this runner session.
     kite = None
     position_observation_history = PositionObservationHistory()
+    instrument_cache = {}
 
     # Recover the authoritative persistent paper-trade state.
     # If one OPEN trade exists, this session resumes monitoring it.
@@ -364,6 +365,7 @@ def run_automatic_paper_session() -> None:
                 paper_trade=trade,
                 current_time=monitor_time,
                 observation_history=position_observation_history,
+                instrument_cache=instrument_cache,
             )
 
             if not isinstance(monitor_result, dict):
